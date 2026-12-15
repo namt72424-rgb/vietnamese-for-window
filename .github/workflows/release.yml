@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build & Package Windows Release (x64 & x86)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Check formatting and Clippy lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+
+      - name: Run full test suite
+        run: cargo test --target x86_64-pc-windows-msvc
+
+      - name: Build x64 static release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build x86 static release
+        run: cargo build --release --target i686-pc-windows-msvc
+
+      - name: Stage Portable & Installer artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow-Portable-x64.exe" -Force
+          Copy-Item "target/i686-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow-Portable-x86.exe" -Force
+          iscc "/DMyArch=x64" "/DMyBinaryPath=..\target\x86_64-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
+          iscc "/DMyArch=x86" "/DMyBinaryPath=..\target\i686-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
+          if (Test-Path "dist/SHA256SUMS.txt") { Remove-Item "dist/SHA256SUMS.txt" -Force }
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Add-Content -Path "dist/SHA256SUMS.txt"
+          }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: VietnameseForWindow-v2.0.0-Release-Bundles
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/VietnameseForWindow-Setup-x64.exe
+            dist/VietnameseForWindow-Setup-x86.exe
+            dist/VietnameseForWindow-Portable-x64.exe
+            dist/VietnameseForWindow-Portable-x86.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

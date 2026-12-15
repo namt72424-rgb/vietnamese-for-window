@@ -1,0 +1,27 @@
+[package]
+name = "vietnamese-for-window"
+version = "2.0.0"
+edition = "2021"
+authors = ["namt72424-rgb"]
+description = "Pure-Rust native Win32 Vietnamese input method and accessibility suite for Windows 7/8/10/11"
+license = "MIT"
+repository = "https://github.com/namt72424-rgb/vietnamese-for-window"
+readme = "README.md"
+keywords = ["vietnamese", "ime", "telex", "vni", "windows"]
+categories = ["localization", "os::windows-apis", "accessibility"]
+build = "build.rs"
+
+[lib]
+name = "vietnamese_for_window"
+path = "src/lib.rs"
+
+[[bin]]
+name = "VietnameseForWindow"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Build & Test (${{ matrix.target }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - i686-pc-windows-msvc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build release executable
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Verify binary size under 5MB
+        shell: pwsh
+        run: |
+          $exe = "target/${{ matrix.target }}/release/VietnameseForWindow.exe"
+          if (-not (Test-Path $exe)) { throw "Missing binary: $exe" }
+          $size = (Get-Item $exe).Length
+          Write-Host "Binary size: $size bytes"
+          if ($size -ge 5242880) { throw "Binary exceeds 5MB limit ($size bytes)" }

@@ -1,0 +1,14 @@
+/target/
+/dist/
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.msi
+*.zip
+*.7z
+*.log
+*.tmp
+config.ini
+portable.flag
