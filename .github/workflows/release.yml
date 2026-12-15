@@ -8,6 +8,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  GIT_DEFAULT_HASH: sha256
 
 jobs:
   package:
@@ -18,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -45,8 +46,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow-Portable-x64.exe" -Force
           Copy-Item "target/i686-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow-Portable-x86.exe" -Force
-          iscc "/DMyArch=x64" "/DMyBinaryPath=..\target\x86_64-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
-          iscc "/DMyArch=x86" "/DMyBinaryPath=..\target\i686-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DMyArch=x64" "/DMyBinaryPath=..\target\x86_64-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc "/DMyArch=x86" "/DMyBinaryPath=..\target\i686-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path "dist/SHA256SUMS.txt") { Remove-Item "dist/SHA256SUMS.txt" -Force }
           Get-ChildItem dist/*.exe | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
@@ -54,7 +59,7 @@ jobs:
           }
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: VietnameseForWindow-v2.0.0-Release-Bundles
           path: dist/*
