@@ -67,13 +67,25 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: VietnameseForWindow-v2.0.0-Release-Bundles
+          name: VietnameseForWindow-${{ github.ref_name }}-Release-Bundles
           path: dist/*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: Vietnamese for Window ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            **Vietnamese for Window ${{ github.ref_name }} — Anti-Cheat & Memory-Safety Edition (100% Pure Rust)**
+
+            - **Anti-Cheat & Game Mode Hardening:** Dynamically unhooks `WH_KEYBOARD_LL` in 30+ protected games & exclusive D3D fullscreen (with custom `.exe` exclusions), keeps hooks active in `F11` desktop browsers/IDEs/presentations, eliminates global `WH_MOUSE_LL` in default builds via `SetWinEventHook`, and isolates Auto Clicker behind opt-in `--features auto-clicker`.
+            - **Memory Safety & Zero Keylogging:** Volatile RAM zero-wipe (`write_volatile` + `compiler_fence`), RAII Win32/GDI resource guards, RAM-only Spotlight Clipboard (password-manager aware), and 100% offline zero-dependency binary (`0` external crates).
+            - **Refined Vietnamese Engine & 30px Ghost-Fade Orb:** Accurate `uơ`/`ươ` (`thuở`/`hươu`), `ĐẮK LẮK`, English auto-restore (`rust`, `screen`, `driver`, `typescript`, `task`), Retro-Fix (`Ctrl+Shift+R`), CapsLock Fix (`Ctrl+Shift+K`), and 30px circular `V/E` orb with 78% idle fade.
+            - **Universal Windows 7 / 8 / 10 / 11 Compatibility:** Static `+crt-static` native **x64** and **x86** installers & portable executables.
           files: |
             dist/VietnameseForWindow.exe
             dist/VietnameseForWindow-Setup-x64.exe
@@ -82,4 +94,3 @@ jobs:
             dist/VietnameseForWindow-Portable-x86.exe
             dist/app.ico
             dist/SHA256SUMS.txt
-          generate_release_notes: true

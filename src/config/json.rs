@@ -6,7 +6,7 @@ impl AppConfig {
         let mut out = String::with_capacity(ini_payload.len() + 256);
         out.push_str("{\n");
         out.push_str("  \"app\": \"Vietnamese for Window\",\n");
-        out.push_str("  \"version\": \"2.0.0\",\n");
+        out.push_str("  \"version\": \"2.1.0\",\n");
         out.push_str(&format!(
             "  \"input_method\": \"{}\",\n",
             json_escape(self.input_method.as_key())

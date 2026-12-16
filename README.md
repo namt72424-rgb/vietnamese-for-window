@@ -1,10 +1,10 @@
-# Vietnamese for Window v2.0 — Flagship Edition
+# Vietnamese for Window v2.1 — Flagship Edition
 
 **Vietnamese for Window** (`vietnamese-for-window`) là bộ gõ Tiếng Việt, bộ trợ năng nhập liệu 1 chạm và tiện ích tăng năng suất toàn diện cho mọi phiên bản Windows (**Windows 7 / 8 / 10 / 11 — x64 & x86**), viết **100% bằng Rust thuần + Native Win32 API**, không phụ thuộc bất kỳ runtime hay thư viện ngoài nào.
 
-*English summary below — **Vietnamese for Window v2.0** is a pure-Rust, zero-dependency native Win32 Vietnamese IME, accessibility suite, and productivity toolkit compatible with Windows 7 / 8 / 10 / 11 (x64 & x86).*
+*English summary below — **Vietnamese for Window v2.1** is a pure-Rust, zero-dependency native Win32 Vietnamese IME, accessibility suite, and productivity toolkit compatible with Windows 7 / 8 / 10 / 11 (x64 & x86).*
 
-- **Phiên bản / Version:** `2.0.0`
+- **Phiên bản / Version:** `2.1.0`
 - **Tác giả / Publisher:** `namt72424-rgb`
 - **Kho mã nguồn / Repository:** https://github.com/namt72424-rgb/vietnamese-for-window
 - **Giấy phép / License:** MIT License — Copyright (c) 2026 namt72424-rgb
@@ -12,9 +12,9 @@
 
 ---
 
-## Bảng So Sánh Tính Năng v1.0 vs v2.0 (Feature Comparison)
+## Bảng So Sánh Tính Năng v1.0 vs v2.1 (Feature Comparison)
 
-| Nhóm tính năng / Category | v1.0 | v2.0 Flagship Edition |
+| Nhóm tính năng / Category | v1.0 | v2.1 Flagship Edition |
 | :--- | :--- | :--- |
 | **Lõi bộ gõ / Core IME** | Telex, VNI, VIQR + 4 bảng mã (`Unicode`, `Tổ hợp`, `VNI Win`, `TCVN3`) | Giữ nguyên độ chính xác + chuẩn hóa `uơ`/`ươ` (`thuở`/`hươu`), `ĐẮK LẮK`, bảo toàn từ tiếng Anh & tiền tố gõ tắt (`//date`, `//now`, ...) |
 | **Chỉ báo V/E cạnh con trỏ** | Chưa có | **Mới:** Viên thuốc `V`/`E` trong suốt xuyên chuột cạnh con trỏ (`caret_indicator.rs`) + Bong bóng tròn nổi 30px tự làm mờ 78% khi nghỉ (`floating_bar.rs`) |

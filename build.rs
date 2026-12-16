@@ -377,9 +377,9 @@ fn build_version_info_bytes() -> Vec<u8> {
     let mut fixed = Vec::with_capacity(52);
     fixed.extend_from_slice(&0xFEEF_04BDu32.to_le_bytes());
     fixed.extend_from_slice(&0x0001_0000u32.to_le_bytes());
-    fixed.extend_from_slice(&0x0002_0000u32.to_le_bytes());
+    fixed.extend_from_slice(&0x0002_0001u32.to_le_bytes());
     fixed.extend_from_slice(&0x0000_0000u32.to_le_bytes());
-    fixed.extend_from_slice(&0x0002_0000u32.to_le_bytes());
+    fixed.extend_from_slice(&0x0002_0001u32.to_le_bytes());
     fixed.extend_from_slice(&0x0000_0000u32.to_le_bytes());
     fixed.extend_from_slice(&0x0000_003Fu32.to_le_bytes());
     fixed.extend_from_slice(&0x0000_0000u32.to_le_bytes());
@@ -392,7 +392,7 @@ fn build_version_info_bytes() -> Vec<u8> {
     let strings = vec![
         build_string_entry("CompanyName", "namt72424-rgb"),
         build_string_entry("FileDescription", "Vietnamese for Window"),
-        build_string_entry("FileVersion", "2.0.0"),
+        build_string_entry("FileVersion", "2.1.0"),
         build_string_entry("InternalName", "VietnameseForWindow"),
         build_string_entry(
             "LegalCopyright",
@@ -400,7 +400,7 @@ fn build_version_info_bytes() -> Vec<u8> {
         ),
         build_string_entry("OriginalFilename", "VietnameseForWindow.exe"),
         build_string_entry("ProductName", "Vietnamese for Window"),
-        build_string_entry("ProductVersion", "2.0.0"),
+        build_string_entry("ProductVersion", "2.1.0"),
     ];
     let string_table = build_version_struct("040904B0", true, &[], &strings);
     let string_file_info = build_version_struct("StringFileInfo", true, &[], &[string_table]);
@@ -423,7 +423,7 @@ fn build_manifest_xml() -> Vec<u8> {
     let xml = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
         "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">",
-        "<assemblyIdentity type=\"win32\" name=\"namt72424-rgb.VietnameseForWindow\" version=\"2.0.0.0\" processorArchitecture=\"*\"/>",
+        "<assemblyIdentity type=\"win32\" name=\"namt72424-rgb.VietnameseForWindow\" version=\"2.1.0.0\" processorArchitecture=\"*\"/>",
         "<dependency><dependentAssembly>",
         "<assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/>",
         "</dependentAssembly></dependency>",

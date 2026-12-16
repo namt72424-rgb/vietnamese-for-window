@@ -401,7 +401,7 @@ pub fn paint_tab_system_and_accessibility(
         ),
         (
             "Bảng hướng dẫn gõ dấu trực quan",
-            "Tra cứu chữ to, rõ ràng cho Telex, VNI, VIQR và tất cả phím tắt v2.0.",
+            "Tra cứu chữ to, rõ ràng cho Telex, VNI, VIQR và tất cả phím tắt v2.1.",
             "Xem Bảng hướng dẫn",
             RECT::new(
                 c_left + col_w + gap,

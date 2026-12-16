@@ -340,7 +340,7 @@ pub fn action_retro_fix_selection(capslock_mode: bool) {
 
 pub fn action_export_json_profile() {
     let owner = main_window::main_hwnd();
-    let Some(path) = prompt_save_json_file(owner, "vietnamese-for-window-v2.json") else {
+    let Some(path) = prompt_save_json_file(owner, "vietnamese-for-window-v2.1.json") else {
         return;
     };
     let result = with_state(|st| st.config.export_json_to_path(&path));

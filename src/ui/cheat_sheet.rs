@@ -192,7 +192,7 @@ fn paint_cheat_sheet(hwnd: HWND) {
                 RECT::new(pad, grid_top + row_h + gap, pad + col_w, rc.bottom - pad),
             ),
             (
-                "4. Phím tắt v2.0 & Trợ năng 1 chạm",
+                "4. Phím tắt v2.1 & Trợ năng 1 chạm",
                 "• Đổi Việt (V) / Anh (E): Ctrl + Shift hoặc Alt + Z\n• Cứu chữ quên bật Việt: Ctrl + Shift + R   |   Sửa CapsLock: Ctrl + Shift + K\n• Spotlight Clipboard & Ký tự: Ctrl + Alt + Space   |   Chuyển mã: Ctrl + Shift + F6\n• Bàn phím ảo 1 chạm: Ctrl + Shift + F7   |   Nói ra chữ (Win+H): Menu Bong bóng tròn",
                 RECT::new(
                     pad + col_w + gap,

@@ -215,7 +215,7 @@ pub(super) fn paint_main_window(hwnd: HWND) {
         );
         draw_text_box(
             hdc,
-            "v2.0.0 • Flagship Pure Rust",
+            "v2.1.0 • Flagship Pure Rust",
             RECT::new(
                 s_pad,
                 scale_by_dpi(42, dpi),

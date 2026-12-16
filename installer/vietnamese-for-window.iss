@@ -7,7 +7,7 @@
 #endif
 
 #define MyAppName "Vietnamese for Window"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "namt72424-rgb"
 #define MyAppURL "https://github.com/namt72424-rgb/vietnamese-for-window"
 #define MyAppExeName "VietnameseForWindow.exe"

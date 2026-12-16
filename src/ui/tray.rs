@@ -76,12 +76,12 @@ fn fill_nid(hwnd: HWND, config: &AppConfig) -> NOTIFYICONDATAW {
 
     let mode_text = if config.vietnamese_enabled {
         format!(
-            "Vietnamese for Window v2.0 — Tiếng Việt ({}, {})",
+            "Vietnamese for Window v2.1 — Tiếng Việt ({}, {})",
             config.input_method.label(),
             config.charset.short_label()
         )
     } else {
-        "Vietnamese for Window v2.0 — Chế độ Tiếng Anh (E)".to_string()
+        "Vietnamese for Window v2.1 — Chế độ Tiếng Anh (E)".to_string()
     };
 
     for (idx, unit) in mode_text.encode_utf16().take(127).enumerate() {

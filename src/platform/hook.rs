@@ -102,7 +102,7 @@ pub fn init_shared_state(config: AppConfig, hardware: HardwareReport) {
         conv_source: TextEncoding::Auto,
         conv_target: TextEncoding::Unicode,
         conv_case: CaseTransform::Unchanged,
-        status_banner: "Flagship v2.0 — 100% Offline, Bảo mật RAM-Only & Thân thiện Anti-Cheat."
+        status_banner: "Flagship v2.1 — 100% Offline, Bảo mật RAM-Only & Thân thiện Anti-Cheat."
             .to_string(),
         osk_selected_vowel: 0,
         osk_uppercase: false,

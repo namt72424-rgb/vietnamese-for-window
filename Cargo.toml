@@ -1,6 +1,6 @@
 [package]
 name = "vietnamese-for-window"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 authors = ["namt72424-rgb"]
 description = "Pure-Rust native Win32 Vietnamese input method and accessibility suite for Windows 7/8/10/11"

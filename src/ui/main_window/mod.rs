@@ -151,7 +151,7 @@ pub fn create_main_window(show_immediately: bool) -> HWND {
         let w = scale_by_dpi(if elder { 1020 } else { 940 }, dpi);
         let h = scale_by_dpi(if elder { 730 } else { 680 }, dpi);
 
-        let title = to_wide_null("Vietnamese for Window v2.0");
+        let title = to_wide_null("Vietnamese for Window v2.1");
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
