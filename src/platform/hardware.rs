@@ -3,6 +3,7 @@ use std::mem::transmute;
 
 use crate::config::PerformancePreference;
 use crate::platform::compat::detect_windows_version;
+use crate::platform::raii::OwnedLib;
 use crate::platform::{
     to_wide_null, EnumDisplayDevicesW, EnumDisplaySettingsW, GetCurrentProcess, GetProcAddress,
     GetSystemInfo, GetSystemPowerStatus, GlobalMemoryStatusEx, LoadLibraryW,
@@ -340,12 +341,15 @@ type FnGetAdapterDesc1 = unsafe extern "system" fn(*mut c_void, *mut DxgiAdapter
 const DXGI_ADAPTER_FLAG_SOFTWARE: UINT = 2;
 
 fn probe_gpu_via_dxgi() -> Option<(String, u32, u64, u64, bool)> {
+    // SAFETY: Dynamically loads `dxgi.dll` (guarded by `OwnedLib`), calls COM vtable methods with null checks, and releases COM interfaces before unloading.
     unsafe {
         let dll = to_wide_null("dxgi.dll");
-        let hmod = LoadLibraryW(dll.as_ptr());
-        if hmod == 0 {
+        let hmod_raw = LoadLibraryW(dll.as_ptr());
+        if hmod_raw == 0 {
             return None;
         }
+        let lib = OwnedLib::new(hmod_raw);
+        let hmod = lib.as_raw();
 
         let a1 = GetProcAddress(hmod, c"CreateDXGIFactory1".as_ptr());
         if !a1.is_null() {

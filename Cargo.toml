@@ -11,6 +11,10 @@ keywords = ["vietnamese", "ime", "telex", "vni", "windows"]
 categories = ["localization", "os::windows-apis", "accessibility"]
 build = "build.rs"
 
+[features]
+default = []
+auto-clicker = []
+
 [lib]
 name = "vietnamese_for_window"
 path = "src/lib.rs"

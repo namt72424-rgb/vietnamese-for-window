@@ -2,10 +2,12 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
+use crate::engine::secure_mem::secure_zero_string;
+use crate::platform::raii::ClipboardLock;
 use crate::platform::{
-    to_wide_null, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData, CF_UNICODETEXT, DWORD, GMEM_MOVEABLE, HWND, UINT,
+    to_wide_null, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, GlobalAlloc,
+    GlobalFree, GlobalLock, GlobalUnlock, IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    SetClipboardData, CF_UNICODETEXT, DWORD, GMEM_MOVEABLE, HWND, UINT,
 };
 
 pub const MAX_CLIPBOARD_HISTORY: usize = 20;
@@ -56,20 +58,19 @@ pub fn is_clipboard_marked_sensitive(owner: HWND) -> bool {
         }
         if fmts.can_include_history != 0
             && IsClipboardFormatAvailable(fmts.can_include_history) != 0
-            && OpenClipboard(owner) != 0
         {
-            let handle = GetClipboardData(fmts.can_include_history);
-            let mut disallowed = false;
-            if handle != 0 {
-                let ptr_val = GlobalLock(handle) as *const DWORD;
-                if !ptr_val.is_null() {
-                    disallowed = *ptr_val == 0;
-                    GlobalUnlock(handle);
+            if let Some(_clip) = ClipboardLock::open(owner) {
+                let handle = GetClipboardData(fmts.can_include_history);
+                if handle != 0 {
+                    let ptr_val = GlobalLock(handle) as *const DWORD;
+                    if !ptr_val.is_null() {
+                        let disallowed = *ptr_val == 0;
+                        GlobalUnlock(handle);
+                        if disallowed {
+                            return true;
+                        }
+                    }
                 }
-            }
-            CloseClipboard();
-            if disallowed {
-                return true;
             }
         }
     }
@@ -97,9 +98,7 @@ pub fn push_ram_clipboard_item(
 
     while history.len() >= MAX_CLIPBOARD_HISTORY {
         if let Some(mut evicted) = history.pop() {
-            unsafe {
-                evicted.as_bytes_mut().fill(0);
-            }
+            secure_zero_string(&mut evicted);
         }
     }
 
@@ -109,9 +108,7 @@ pub fn push_ram_clipboard_item(
 
 pub fn wipe_ram_clipboard_history(history: &mut Vec<String>) {
     for item in history.iter_mut() {
-        unsafe {
-            item.as_bytes_mut().fill(0);
-        }
+        secure_zero_string(item);
     }
     history.clear();
 }
@@ -131,21 +128,18 @@ pub fn capture_clipboard_update_into_ram(owner: HWND, history: &mut Vec<String>)
 }
 
 pub fn get_clipboard_text(owner: HWND) -> Option<String> {
+    // SAFETY: Calls Win32 clipboard APIs under a scoped `ClipboardLock` RAII guard and unlocks the global handle before returning.
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
             return None;
         }
-        if OpenClipboard(owner) == 0 {
-            return None;
-        }
+        let _clip = ClipboardLock::open(owner)?;
         let handle = GetClipboardData(CF_UNICODETEXT);
         if handle == 0 {
-            CloseClipboard();
             return None;
         }
         let ptr_wide = GlobalLock(handle) as *const u16;
         if ptr_wide.is_null() {
-            CloseClipboard();
             return None;
         }
 
@@ -160,7 +154,6 @@ pub fn get_clipboard_text(owner: HWND) -> Option<String> {
         let text = String::from_utf16_lossy(slice);
 
         GlobalUnlock(handle);
-        CloseClipboard();
         Some(text)
     }
 }
@@ -170,25 +163,23 @@ pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
     wide.push(0);
     let byte_len = wide.len() * std::mem::size_of::<u16>();
 
+    // SAFETY: `ClipboardLock` ensures `CloseClipboard` always runs, and `hmem` is freed if `SetClipboardData` rejects ownership.
     unsafe {
-        if OpenClipboard(owner) == 0 {
+        let Some(_clip) = ClipboardLock::open(owner) else {
             return false;
-        }
+        };
         if EmptyClipboard() == 0 {
-            CloseClipboard();
             return false;
         }
 
         let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
         if hmem == 0 {
-            CloseClipboard();
             return false;
         }
 
         let dest = GlobalLock(hmem) as *mut u16;
         if dest.is_null() {
             GlobalFree(hmem);
-            CloseClipboard();
             return false;
         }
 
@@ -198,11 +189,9 @@ pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
         let result = SetClipboardData(CF_UNICODETEXT, hmem);
         if result == 0 {
             GlobalFree(hmem);
-            CloseClipboard();
             return false;
         }
 
-        CloseClipboard();
         true
     }
 }

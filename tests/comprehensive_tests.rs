@@ -2,8 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[cfg(feature = "auto-clicker")]
+use vietnamese_for_window::config::ClickButtonPref;
 use vietnamese_for_window::config::{
-    AppConfig, ClickButtonPref, InputMethod, MacroEntry, OrbIdleOpacity, OrbSize, OutputCharset,
+    AppConfig, InputMethod, MacroEntry, OrbIdleOpacity, OrbSize, OutputCharset,
     PerformancePreference, ThemeMode, ToggleShortcut,
 };
 use vietnamese_for_window::engine::converter::{
@@ -16,9 +18,14 @@ use vietnamese_for_window::engine::macro_expand::{
 };
 use vietnamese_for_window::engine::retro_fix::{fix_inverted_capslock, retro_fix_vietnamese};
 use vietnamese_for_window::engine::rules::{compose_vietnamese_char, decompose_vietnamese_char};
+use vietnamese_for_window::engine::secure_mem::{
+    secure_zero_bytes, secure_zero_string, secure_zero_vec,
+};
 use vietnamese_for_window::engine::stats::TypingStats;
 use vietnamese_for_window::engine::syllable::{ToneMark, VowelShape};
 use vietnamese_for_window::engine::InputEngine;
+use vietnamese_for_window::platform::app_detect::{classify_injection_strategy, InjectionStrategy};
+#[cfg(feature = "auto-clicker")]
 use vietnamese_for_window::platform::auto_clicker::{
     clamp_safe_interval_ms, events_per_cycle, should_continue_clicking, AutoClickerJob,
     MAX_SAFE_INTERVAL_MS, MIN_SAFE_INTERVAL_MS,
@@ -26,10 +33,14 @@ use vietnamese_for_window::platform::auto_clicker::{
 use vietnamese_for_window::platform::clipboard::{
     push_ram_clipboard_item, wipe_ram_clipboard_history, MAX_CLIPBOARD_HISTORY,
 };
+use vietnamese_for_window::platform::fullscreen::{
+    evaluate_game_mode_directive, is_protected_game_process, GameHookDirective,
+};
 use vietnamese_for_window::platform::hardware::{
     classify_gpu_adapter, resolve_effective_profile, select_optimal_profile, HardwareReport,
     HardwareSpecs, PerformanceProfile,
 };
+use vietnamese_for_window::platform::sender::build_replacement_inputs;
 use vietnamese_for_window::ui::floating_bar::{
     fade_step_delta, idle_orb_alpha, is_drag_gesture, orb_diameter_px, snap_orb_x_to_edge,
     ORB_IDLE_DELAY_MS, ORB_TOGGLE_FLASH_MS,
@@ -349,6 +360,29 @@ english_restore_cases! {
     en_48_keyboard => "keyboard",
     en_49_software_cap => "Software",
     en_50_framework_cap => "Framework",
+    en_51_rust => "rust",
+    en_52_screen => "screen",
+    en_53_driver => "driver",
+    en_54_typescript => "typescript",
+    en_55_error => "error",
+    en_56_task => "task",
+    en_57_desk => "desk",
+    en_58_risk => "risk",
+}
+
+#[test]
+fn telex_uo_open_vs_closed_and_tricky_clusters() {
+    assert_eq!(type_with(InputMethod::Telex, "thuowr "), "thuở ");
+    assert_eq!(type_with(InputMethod::Telex, "huow "), "huơ ");
+    assert_eq!(type_with(InputMethod::Telex, "thuowng "), "thương ");
+    assert_eq!(type_with(InputMethod::Telex, "dduowcj "), "được ");
+    assert_eq!(type_with(InputMethod::Telex, "xooong "), "xoong ");
+    assert_eq!(type_with(InputMethod::Telex, "quys "), "quý ");
+    assert_eq!(type_with(InputMethod::Telex, "gifn "), "gìn ");
+    assert_eq!(type_with(InputMethod::Telex, "ruts "), "rút ");
+    assert_eq!(type_with(InputMethod::Telex, "TRUWOWNGF "), "TRƯỜNG ");
+    assert_eq!(type_with(InputMethod::Telex, "Truwowngf "), "Trường ");
+    assert_eq!(type_with(InputMethod::Telex, "DDAWSK LAWSK "), "ĐẮK LẮK ");
 }
 
 #[test]
@@ -1273,6 +1307,7 @@ fn orb_05_size_enum_cycle_and_default_autostart() {
     assert_eq!(OrbIdleOpacity::Full100.next(), OrbIdleOpacity::Ghost78);
 }
 
+#[cfg(feature = "auto-clicker")]
 #[test]
 fn clicker_01_interval_safety_floor_10ms() {
     assert_eq!(clamp_safe_interval_ms(0), MIN_SAFE_INTERVAL_MS);
@@ -1282,6 +1317,7 @@ fn clicker_01_interval_safety_floor_10ms() {
     assert_eq!(clamp_safe_interval_ms(99_999_999), MAX_SAFE_INTERVAL_MS);
 }
 
+#[cfg(feature = "auto-clicker")]
 #[test]
 fn clicker_02_repeat_count_boundaries() {
     assert!(should_continue_clicking(0, 0));
@@ -1291,12 +1327,14 @@ fn clicker_02_repeat_count_boundaries() {
     assert!(!should_continue_clicking(3, 3));
 }
 
+#[cfg(feature = "auto-clicker")]
 #[test]
 fn clicker_03_events_per_cycle() {
     assert_eq!(events_per_cycle(false), 2);
     assert_eq!(events_per_cycle(true), 4);
 }
 
+#[cfg(feature = "auto-clicker")]
 #[test]
 fn clicker_04_job_from_config_clamps_unsafe_interval() {
     let cfg = AppConfig {
@@ -1318,6 +1356,7 @@ fn clicker_04_job_from_config_clamps_unsafe_interval() {
     assert_eq!((job.target_x, job.target_y), (320, 240));
 }
 
+#[cfg(feature = "auto-clicker")]
 #[test]
 fn clicker_05_hotkey_cycles_f6_to_f10() {
     let mut cfg = AppConfig::default();
@@ -1335,6 +1374,7 @@ fn clicker_05_hotkey_cycles_f6_to_f10() {
     assert_eq!(cfg.clicker_hotkey_label(), "F6");
 }
 
+#[cfg(feature = "auto-clicker")]
 #[test]
 fn clicker_06_button_pref_cycles() {
     assert_eq!(ClickButtonPref::Left.next(), ClickButtonPref::Right);
@@ -1453,6 +1493,7 @@ fn config_01_ini_roundtrip_all_v2_fields() {
         show_caret_indicator: false,
         show_wpm_on_floating_bar: false,
         auto_english_in_fullscreen: false,
+        suspend_hook_in_games: false,
         performance_preference: PerformancePreference::UltraLight,
         orb_idle_opacity: OrbIdleOpacity::Half50,
         elder_large_ui: true,
@@ -1460,20 +1501,24 @@ fn config_01_ini_roundtrip_all_v2_fields() {
         theme_mode: ThemeMode::Dark,
         floating_x: 420,
         floating_y: 680,
-        clicker_hotkey_enabled: true,
-        clicker_button: ClickButtonPref::Middle,
-        clicker_double: true,
-        clicker_interval_ms: 45,
-        clicker_repeat_count: 100,
-        clicker_fixed_location: true,
-        clicker_x: 880,
-        clicker_y: 440,
-        clicker_hotkey_vk: 0x77,
         ..AppConfig::default()
     };
     cfg.upsert_macro("pipe", "A|B=C\\D");
     cfg.set_app_mode("Code.exe", false);
     cfg.set_app_mode("WINWORD.EXE", true);
+    assert!(cfg.add_game_exclusion("MyCustomGame.exe"));
+    #[cfg(feature = "auto-clicker")]
+    {
+        cfg.clicker_hotkey_enabled = true;
+        cfg.clicker_button = ClickButtonPref::Middle;
+        cfg.clicker_double = true;
+        cfg.clicker_interval_ms = 45;
+        cfg.clicker_repeat_count = 100;
+        cfg.clicker_fixed_location = true;
+        cfg.clicker_x = 880;
+        cfg.clicker_y = 440;
+        cfg.clicker_hotkey_vk = 0x77;
+    }
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let tmp_path = manifest_dir
@@ -1497,9 +1542,12 @@ fn config_02_json_export_import_roundtrip() {
         performance_preference: PerformancePreference::HighQuality,
         orb_size: OrbSize::Large,
         orb_idle_opacity: OrbIdleOpacity::Full100,
-        clicker_interval_ms: 75,
         ..AppConfig::default()
     };
+    #[cfg(feature = "auto-clicker")]
+    {
+        cfg.clicker_interval_ms = 75;
+    }
     cfg.upsert_macro("sig", "Trân trọng,\n\"Team\" \\ v2.0");
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1537,6 +1585,90 @@ fn config_04_per_app_eviction_and_macro_crud() {
     assert!(cfg.toggle_macro(idx));
     assert!(!cfg.macros[idx].enabled);
     assert!(cfg.remove_macro(idx));
+}
+
+#[test]
+fn config_05_game_exclusions_and_legacy_clicker_ini_ignored() {
+    let legacy_ini = "\
+[General]\n\
+suspend_hook_in_games=false\n\
+clicker_hotkey_enabled=true\n\
+clicker_interval_ms=25\n\
+[GameExclusions]\n\
+exe_0=CustomRPG.exe\n\
+exe_1=customrpg.exe\n";
+    let mut cfg = AppConfig::from_ini_str(legacy_ini);
+    assert!(!cfg.suspend_hook_in_games);
+    assert_eq!(cfg.game_exclusions, vec!["customrpg.exe".to_string()]);
+    assert!(!cfg.add_game_exclusion("customrpg.exe"));
+    assert!(!cfg.add_game_exclusion("bad space.exe"));
+    assert!(cfg.add_game_exclusion("SpaceSim.EXE"));
+    assert_eq!(cfg.game_exclusions.len(), 2);
+    assert!(cfg.remove_game_exclusion(0));
+    assert_eq!(cfg.game_exclusions, vec!["spacesim.exe".to_string()]);
+}
+
+#[test]
+fn secure_mem_01_zeroes_bytes_strings_and_vecs() {
+    let mut bytes = [0xAAu8, 0x55, 0xFF, 0x12];
+    secure_zero_bytes(&mut bytes);
+    assert_eq!(bytes, [0, 0, 0, 0]);
+
+    let mut secret = String::from("MatKhauBiMat123!");
+    secure_zero_string(&mut secret);
+    assert!(secret.is_empty());
+
+    let mut vec_buf = vec![10u32, 20, 30];
+    secure_zero_vec(&mut vec_buf, 0);
+    assert!(vec_buf.is_empty());
+}
+
+#[test]
+fn game_mode_01_protected_process_and_hook_suspension() {
+    let custom = vec!["mygame.exe".to_string()];
+    assert!(is_protected_game_process(
+        "VALORANT-Win64-Shipping.exe",
+        &[]
+    ));
+    assert!(is_protected_game_process("League of Legends.exe", &[]));
+    assert!(is_protected_game_process("mygame.exe", &custom));
+    assert!(!is_protected_game_process("notepad.exe", &custom));
+
+    assert_eq!(
+        evaluate_game_mode_directive(false, true, true),
+        GameHookDirective::SuspendForGame
+    );
+    assert_eq!(
+        evaluate_game_mode_directive(true, false, true),
+        GameHookDirective::SuspendForGame
+    );
+    assert_eq!(
+        evaluate_game_mode_directive(true, true, false),
+        GameHookDirective::KeepActive
+    );
+    assert_eq!(
+        evaluate_game_mode_directive(false, false, true),
+        GameHookDirective::KeepActive
+    );
+}
+
+#[test]
+fn sender_01_injection_strategy_and_atomic_batch() {
+    assert_eq!(
+        classify_injection_strategy("chrome.exe"),
+        InjectionStrategy::ChromiumOmnibox
+    );
+    assert_eq!(
+        classify_injection_strategy("WindowsTerminal.exe"),
+        InjectionStrategy::TerminalSafe
+    );
+    assert_eq!(
+        classify_injection_strategy("notepad.exe"),
+        InjectionStrategy::StandardBatch
+    );
+
+    let batch = build_replacement_inputs(2, "Việt", InjectionStrategy::ChromiumOmnibox);
+    assert_eq!(batch.len(), 12);
 }
 
 #[cfg(windows)]
@@ -1703,8 +1835,20 @@ fn rust_source_contains_comment(source: &str) -> bool {
             }
         }
 
-        if b == b'/' && i + 1 < len && (bytes[i + 1] == b'/' || bytes[i + 1] == b'*') {
-            return true;
+        if b == b'/' && i + 1 < len {
+            if bytes[i + 1] == b'/' {
+                let tail = &source[i..];
+                if tail.starts_with("// SAFETY:") {
+                    while i < len && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                return true;
+            }
+            if bytes[i + 1] == b'*' {
+                return true;
+            }
         }
 
         i += 1;

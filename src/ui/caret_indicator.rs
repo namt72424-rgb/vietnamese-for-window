@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use crate::platform::compat::{get_window_dpi, scale_by_dpi};
 use crate::platform::hardware::PerformanceProfile;
 use crate::platform::hook::with_state;
+use crate::platform::raii::{OwnedGdiObj, OwnedMemDc, OwnedScreenDc, SelectedGdiObj};
 use crate::platform::{
-    to_wide_null, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateWindowExW,
-    DefWindowProcW, DeleteDC, DeleteObject, GetCursorPos, GetDC, GetForegroundWindow,
-    GetGUIThreadInfo, GetModuleHandleW, GetWindowThreadProcessId, KillTimer, RegisterClassExW,
-    ReleaseDC, SelectObject, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    to_wide_null, ClientToScreen, CreateDIBSection, CreateWindowExW, DefWindowProcW, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetModuleHandleW, GetWindowThreadProcessId, KillTimer,
+    RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
     UpdateLayeredWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     GUITHREADINFO, HWND, HWND_TOPMOST, LPARAM, LRESULT, MA_NOACTIVATE, POINT, RECT, SIZE,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, UINT, ULW_ALPHA, WM_MOUSEACTIVATE,
@@ -315,15 +315,12 @@ unsafe fn render_layered_pill(
     is_vn: bool,
     master_alpha: u8,
 ) {
-    let screen_dc = GetDC(0);
-    if screen_dc == 0 {
+    let Some(screen_dc) = OwnedScreenDc::get(0) else {
         return;
-    }
-    let mem_dc = CreateCompatibleDC(screen_dc);
-    if mem_dc == 0 {
-        ReleaseDC(0, screen_dc);
+    };
+    let Some(mem_dc) = OwnedMemDc::create_compatible(screen_dc.as_raw()) else {
         return;
-    }
+    };
 
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmi_header = BITMAPINFOHEADER {
@@ -341,8 +338,17 @@ unsafe fn render_layered_pill(
     };
 
     let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-    let dib = CreateDIBSection(mem_dc, &bmi, 0, &mut bits_ptr, 0, 0);
-    if dib != 0 && !bits_ptr.is_null() {
+    let Some(dib) = OwnedGdiObj::new(CreateDIBSection(
+        mem_dc.as_raw(),
+        &bmi,
+        0,
+        &mut bits_ptr,
+        0,
+        0,
+    )) else {
+        return;
+    };
+    if !bits_ptr.is_null() {
         let pixels =
             std::slice::from_raw_parts_mut(bits_ptr as *mut u8, (width * height * 4) as usize);
         let wf = width as f32;
@@ -373,7 +379,7 @@ unsafe fn render_layered_pill(
             }
         }
 
-        let old_obj = SelectObject(mem_dc, dib);
+        let _sel_dib = SelectedGdiObj::select(mem_dc.as_raw(), dib.as_raw());
         let dst_pt = POINT { x: pos_x, y: pos_y };
         let sz = SIZE {
             cx: width,
@@ -388,13 +394,15 @@ unsafe fn render_layered_pill(
         };
 
         UpdateLayeredWindow(
-            hwnd, screen_dc, &dst_pt, &sz, mem_dc, &src_pt, 0, &blend, ULW_ALPHA,
+            hwnd,
+            screen_dc.as_raw(),
+            &dst_pt,
+            &sz,
+            mem_dc.as_raw(),
+            &src_pt,
+            0,
+            &blend,
+            ULW_ALPHA,
         );
-
-        SelectObject(mem_dc, old_obj);
-        DeleteObject(dib);
     }
-
-    DeleteDC(mem_dc);
-    ReleaseDC(0, screen_dc);
 }

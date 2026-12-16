@@ -1,12 +1,35 @@
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
+use crate::platform::raii::{OwnedLib, OwnedRegKey, OwnedScreenDc};
 use crate::platform::{
-    to_wide_null, GetDC, GetDeviceCaps, GetModuleHandleW, GetProcAddress, LoadLibraryW,
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, ReleaseDC, BOOL, DWORD, HINSTANCE, HKEY,
-    HKEY_CURRENT_USER, HWND, KEY_READ, LOGPIXELSX, LPARAM, REG_DWORD, UINT, WORD,
+    to_wide_null, GetDeviceCaps, GetModuleHandleW, GetProcAddress, LoadLibraryW, RegOpenKeyExW,
+    RegQueryValueExW, BOOL, DWORD, HINSTANCE, HKEY, HKEY_CURRENT_USER, HMODULE, HWND, KEY_READ,
+    LOGPIXELSX, LPARAM, REG_DWORD, UINT, WORD,
 };
+
+static USER32_MOD: OnceLock<HMODULE> = OnceLock::new();
+static SHCORE_MOD: OnceLock<HMODULE> = OnceLock::new();
+static DWMAPI_MOD: OnceLock<HMODULE> = OnceLock::new();
+static SHELL32_MOD: OnceLock<HMODULE> = OnceLock::new();
+static WTSAPI32_MOD: OnceLock<HMODULE> = OnceLock::new();
+
+fn cached_module(slot: &OnceLock<HMODULE>, dll_name: &str) -> HMODULE {
+    *slot.get_or_init(|| {
+        let wide = to_wide_null(dll_name);
+        // SAFETY: `wide` is null-terminated UTF-16; the returned `HMODULE` stays loaded for the process lifetime via `OnceLock`.
+        unsafe {
+            let loaded = GetModuleHandleW(wide.as_ptr());
+            if loaded != 0 {
+                loaded
+            } else {
+                LoadLibraryW(wide.as_ptr())
+            }
+        }
+    })
+}
 
 type FnSetProcessDpiAwarenessContext = unsafe extern "system" fn(isize) -> BOOL;
 type FnSetProcessDpiAwareness = unsafe extern "system" fn(i32) -> i32;
@@ -113,9 +136,9 @@ pub fn detect_windows_version() -> WindowsVersion {
 }
 
 pub fn init_dpi_awareness() {
+    // SAFETY: Dynamically resolves optional Win8.1/Win10 DPI APIs from cached system DLL handles with safe Win7 fallback.
     unsafe {
-        let user32_name = to_wide_null("user32.dll");
-        let user32 = LoadLibraryW(user32_name.as_ptr());
+        let user32 = cached_module(&USER32_MOD, "user32.dll");
         if user32 != 0 {
             let addr = GetProcAddress(user32, c"SetProcessDpiAwarenessContext".as_ptr());
             if !addr.is_null() {
@@ -129,8 +152,7 @@ pub fn init_dpi_awareness() {
             }
         }
 
-        let shcore_name = to_wide_null("shcore.dll");
-        let shcore = LoadLibraryW(shcore_name.as_ptr());
+        let shcore = cached_module(&SHCORE_MOD, "shcore.dll");
         if shcore != 0 {
             let addr = GetProcAddress(shcore, c"SetProcessDpiAwareness".as_ptr());
             if !addr.is_null() {
@@ -152,9 +174,9 @@ pub fn init_dpi_awareness() {
 }
 
 pub fn get_window_dpi(hwnd: HWND) -> u32 {
+    // SAFETY: Dynamically resolves optional Win10 DPI queries from `user32.dll` or falls back to `OwnedScreenDc` + `GetDeviceCaps`.
     unsafe {
-        let user32_name = to_wide_null("user32.dll");
-        let user32 = GetModuleHandleW(user32_name.as_ptr());
+        let user32 = cached_module(&USER32_MOD, "user32.dll");
         if user32 != 0 {
             if hwnd != 0 {
                 let addr = GetProcAddress(user32, c"GetDpiForWindow".as_ptr());
@@ -176,10 +198,8 @@ pub fn get_window_dpi(hwnd: HWND) -> u32 {
             }
         }
 
-        let hdc = GetDC(0);
-        if hdc != 0 {
-            let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
-            ReleaseDC(0, hdc);
+        if let Some(screen_dc) = OwnedScreenDc::get(0) {
+            let dpi = GetDeviceCaps(screen_dc.as_raw(), LOGPIXELSX);
             if dpi >= 72 {
                 return dpi as u32;
             }
@@ -205,9 +225,9 @@ pub fn apply_modern_window_chrome_ex(
     if hwnd == 0 {
         return;
     }
+    // SAFETY: Dynamically queries `DwmSetWindowAttribute` on a cached `dwmapi.dll` handle for a non-zero `HWND`.
     unsafe {
-        let dwm_name = to_wide_null("dwmapi.dll");
-        let dwm = LoadLibraryW(dwm_name.as_ptr());
+        let dwm = cached_module(&DWMAPI_MOD, "dwmapi.dll");
         if dwm == 0 {
             return;
         }
@@ -251,38 +271,37 @@ pub fn apply_modern_window_chrome_ex(
 }
 
 pub fn is_system_dark_mode() -> bool {
-    unsafe {
-        let subkey =
-            to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-        let mut hkey: HKEY = 0;
-        let status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
-        if status != 0 || hkey == 0 {
-            return false;
-        }
-        let val_name = to_wide_null("AppsUseLightTheme");
-        let mut reg_type: DWORD = 0;
-        let mut data: DWORD = 1;
-        let mut data_len: DWORD = std::mem::size_of::<DWORD>() as DWORD;
-        let query = RegQueryValueExW(
-            hkey,
+    let subkey = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let mut hkey: HKEY = 0;
+    // SAFETY: `subkey` is null-terminated UTF-16 and `hkey` receives the opened `HKCU` handle if successful.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status != 0 || hkey == 0 {
+        return false;
+    }
+    let key_guard = OwnedRegKey::new(hkey);
+    let val_name = to_wide_null("AppsUseLightTheme");
+    let mut reg_type: DWORD = 0;
+    let mut data: DWORD = 1;
+    let mut data_len: DWORD = std::mem::size_of::<DWORD>() as DWORD;
+    // SAFETY: `data` is a stack-allocated 4-byte buffer matching `data_len`.
+    let query = unsafe {
+        RegQueryValueExW(
+            key_guard.as_raw(),
             val_name.as_ptr(),
             std::ptr::null(),
             &mut reg_type,
             &mut data as *mut DWORD as *mut u8,
             &mut data_len,
-        );
-        RegCloseKey(hkey);
-        query == 0 && reg_type == REG_DWORD && data == 0
-    }
+        )
+    };
+    query == 0 && reg_type == REG_DWORD && data == 0
 }
 
 pub fn query_user_notification_state() -> Option<i32> {
+    // SAFETY: Resolves optional `SHQueryUserNotificationState` from cached `shell32.dll` handle.
     unsafe {
-        let shell_name = to_wide_null("shell32.dll");
-        let mut hmod = GetModuleHandleW(shell_name.as_ptr());
-        if hmod == 0 {
-            hmod = LoadLibraryW(shell_name.as_ptr());
-        }
+        let hmod = cached_module(&SHELL32_MOD, "shell32.dll");
         if hmod == 0 {
             return None;
         }
@@ -304,9 +323,9 @@ pub fn add_clipboard_listener(hwnd: HWND) -> bool {
     if hwnd == 0 {
         return false;
     }
+    // SAFETY: Resolves WinVista+ `AddClipboardFormatListener` from cached `user32.dll`.
     unsafe {
-        let user32_name = to_wide_null("user32.dll");
-        let user32 = GetModuleHandleW(user32_name.as_ptr());
+        let user32 = cached_module(&USER32_MOD, "user32.dll");
         if user32 == 0 {
             return false;
         }
@@ -323,9 +342,9 @@ pub fn remove_clipboard_listener(hwnd: HWND) {
     if hwnd == 0 {
         return;
     }
+    // SAFETY: Resolves `RemoveClipboardFormatListener` from cached `user32.dll`.
     unsafe {
-        let user32_name = to_wide_null("user32.dll");
-        let user32 = GetModuleHandleW(user32_name.as_ptr());
+        let user32 = cached_module(&USER32_MOD, "user32.dll");
         if user32 == 0 {
             return;
         }
@@ -341,9 +360,9 @@ pub fn register_session_notifications(hwnd: HWND) -> bool {
     if hwnd == 0 {
         return false;
     }
+    // SAFETY: Resolves `WTSRegisterSessionNotification` from cached `wtsapi32.dll`.
     unsafe {
-        let dll = to_wide_null("wtsapi32.dll");
-        let hmod = LoadLibraryW(dll.as_ptr());
+        let hmod = cached_module(&WTSAPI32_MOD, "wtsapi32.dll");
         if hmod == 0 {
             return false;
         }
@@ -360,9 +379,9 @@ pub fn unregister_session_notifications(hwnd: HWND) {
     if hwnd == 0 {
         return;
     }
+    // SAFETY: Resolves `WTSUnRegisterSessionNotification` from cached `wtsapi32.dll`.
     unsafe {
-        let dll = to_wide_null("wtsapi32.dll");
-        let hmod = GetModuleHandleW(dll.as_ptr());
+        let hmod = cached_module(&WTSAPI32_MOD, "wtsapi32.dll");
         if hmod == 0 {
             return;
         }
@@ -383,12 +402,15 @@ pub fn prompt_open_json_file(owner: HWND) -> Option<PathBuf> {
 }
 
 fn open_or_save_json_dialog(owner: HWND, initial_name: &str, is_save: bool) -> Option<PathBuf> {
+    // SAFETY: Loads `comdlg32.dll` transiently under `OwnedLib`, populates a valid zeroed `OpenFileNameW` struct, and frees the DLL on drop.
     unsafe {
         let dll = to_wide_null("comdlg32.dll");
-        let hmod = LoadLibraryW(dll.as_ptr());
-        if hmod == 0 {
+        let hmod_raw = LoadLibraryW(dll.as_ptr());
+        if hmod_raw == 0 {
             return None;
         }
+        let lib = OwnedLib::new(hmod_raw);
+        let hmod = lib.as_raw();
         let proc_name = if is_save {
             c"GetSaveFileNameW".as_ptr()
         } else {

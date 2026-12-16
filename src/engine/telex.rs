@@ -129,6 +129,17 @@ pub fn apply_horn_or_breve_to_vowels(
             if buf.chars[i].base == 'u' && buf.chars[i + 1].base == 'o' {
                 let prev_u = buf.chars[i].shape;
                 let prev_o = buf.chars[i + 1].shape;
+                if v_len == 2
+                    && parts.coda.is_empty()
+                    && prev_u == VowelShape::None
+                    && prev_o == VowelShape::None
+                {
+                    buf.chars[i + 1].shape = VowelShape::Horn;
+                    buf.last_modifier = AppliedModifier::HornSingle(trig_lower, i + 1, prev_o);
+                    buf.last_trigger_char = Some(raw_ch);
+                    buf.any_transformation = true;
+                    return true;
+                }
                 if prev_u != VowelShape::Horn || prev_o != VowelShape::Horn {
                     buf.chars[i].shape = VowelShape::Horn;
                     buf.chars[i + 1].shape = VowelShape::Horn;

@@ -16,6 +16,7 @@ use crate::config::{
 };
 use crate::engine::converter::{convert_text, CaseTransform, TextEncoding};
 use crate::engine::retro_fix::{fix_inverted_capslock, retro_fix_vietnamese};
+#[cfg(feature = "auto-clicker")]
 use crate::platform::auto_clicker::{
     arm_screen_point_picker, stop_auto_clicker, toggle_auto_clicker,
 };
@@ -24,7 +25,7 @@ use crate::platform::clipboard::{
     set_internal_clipboard_guard,
 };
 use crate::platform::compat::{prompt_open_json_file, prompt_save_json_file};
-use crate::platform::hook::with_state;
+use crate::platform::hook::{sync_fast_hook_flags, with_state};
 use crate::platform::sender::send_clean_ctrl_shortcut;
 use crate::platform::voice::trigger_voice_typing;
 use crate::platform::{
@@ -33,8 +34,9 @@ use crate::platform::{
 
 pub fn refresh_all_windows() {
     let hwnd = main_window::main_hwnd();
-    if hwnd != 0 {
-        if let Some(cfg) = with_state(|st| st.config.clone()) {
+    if let Some(cfg) = with_state(|st| st.config.clone()) {
+        sync_fast_hook_flags(cfg.vietnamese_enabled, cfg.macro_in_english_mode);
+        if hwnd != 0 {
             tray::update_tray_icon(hwnd, &cfg);
         }
     }
@@ -50,6 +52,10 @@ pub fn action_toggle_vietnamese() {
     let _ = with_state(|st| {
         st.engine.reset();
         st.config.vietnamese_enabled = !st.config.vietnamese_enabled;
+        sync_fast_hook_flags(
+            st.config.vietnamese_enabled,
+            st.config.macro_in_english_mode,
+        );
         if st.config.smart_per_app_memory {
             let exe = st.foreground.last_exe().to_string();
             if !exe.is_empty() {
@@ -261,6 +267,7 @@ pub fn action_retro_fix_selection(capslock_mode: bool) {
     set_internal_clipboard_guard(true);
     let seq0 = clipboard_sequence_number();
 
+    // SAFETY: Non-zero external `target_hwnd` receives foreground focus prior to synthetic `Ctrl+C` capture.
     unsafe {
         if target_hwnd != 0 && GetForegroundWindow() != target_hwnd {
             SetForegroundWindow(target_hwnd);
@@ -312,6 +319,7 @@ pub fn action_retro_fix_selection(capslock_mode: bool) {
     }
 
     if owner != 0 {
+        // SAFETY: Schedules timer `702` on valid `owner` controller window to restore original clipboard after paste settles.
         unsafe {
             SetTimer(owner, 702, 85, std::ptr::null());
         }
@@ -363,6 +371,7 @@ pub fn action_import_json_profile() {
     }
 }
 
+#[cfg(feature = "auto-clicker")]
 pub fn action_toggle_auto_clicker() {
     let Some(cfg) = with_state(|st| st.config.clone()) else {
         return;
@@ -383,6 +392,7 @@ pub fn action_toggle_auto_clicker() {
     floating_bar::sync_floating_bar();
 }
 
+#[cfg(feature = "auto-clicker")]
 pub fn action_stop_auto_clicker() {
     if stop_auto_clicker() {
         let _ = with_state(|st| {
@@ -393,6 +403,7 @@ pub fn action_stop_auto_clicker() {
     }
 }
 
+#[cfg(feature = "auto-clicker")]
 pub fn action_arm_clicker_point_picker() {
     arm_screen_point_picker();
     let _ = with_state(|st| {
