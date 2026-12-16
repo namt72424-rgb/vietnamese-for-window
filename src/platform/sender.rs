@@ -5,6 +5,23 @@ use crate::platform::{
     VK_SHIFT, WORD,
 };
 
+pub fn hardware_scan_code_for_vk(vk: u16) -> u16 {
+    match vk {
+        0x08 => 0x0E,
+        0x09 => 0x0F,
+        0x0D => 0x1C,
+        0x10 | 0xA0 => 0x2A,
+        0xA1 => 0x36,
+        0x11 | 0xA2 => 0x1D,
+        0x12 | 0xA4 => 0x38,
+        0x43 => 0x2E,
+        0x56 => 0x2F,
+        0x48 => 0x23,
+        0x5B => 0x5B,
+        _ => 0,
+    }
+}
+
 fn make_vk_input(vk: u16, key_up: bool) -> INPUT {
     let flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
     INPUT {
@@ -12,7 +29,7 @@ fn make_vk_input(vk: u16, key_up: bool) -> INPUT {
         u: InputUnion {
             ki: KEYBDINPUT {
                 w_vk: vk,
-                w_scan: 0,
+                w_scan: hardware_scan_code_for_vk(vk),
                 dw_flags: flags,
                 time: 0,
                 dw_extra_info: VFW_SYNTHETIC_MAGIC,

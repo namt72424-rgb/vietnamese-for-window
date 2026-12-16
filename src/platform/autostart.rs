@@ -85,6 +85,7 @@ pub fn set_autostart_enabled(enable: bool) -> bool {
 }
 
 fn current_exe_quoted_command() -> Option<String> {
+    // SAFETY: Queries current process executable path into a stack-allocated UTF-16 buffer of length `buf.len()`.
     unsafe {
         let mut buf = [0u16; 1024];
         let len = GetModuleFileNameW(0, buf.as_mut_ptr(), buf.len() as DWORD);

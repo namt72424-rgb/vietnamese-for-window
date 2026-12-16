@@ -16,6 +16,7 @@ use crate::config::{
 };
 use crate::engine::converter::{convert_text, CaseTransform, TextEncoding};
 use crate::engine::retro_fix::{fix_inverted_capslock, retro_fix_vietnamese};
+use crate::engine::secure_mem::secure_zero_string;
 #[cfg(feature = "auto-clicker")]
 use crate::platform::auto_clicker::{
     arm_screen_point_picker, stop_auto_clicker, toggle_auto_clicker,
@@ -168,9 +169,12 @@ pub fn action_handle_tray_cmd(hwnd: isize, cmd: u16) {
         tray::CMD_TRAY_ORB_OPACITY => action_cycle_orb_idle_opacity(),
         tray::CMD_TRAY_CHEAT_SHEET => cheat_sheet::show_cheat_sheet_window(),
         tray::CMD_TRAY_OPEN_MAIN => action_show_main_window(),
-        tray::CMD_TRAY_EXIT => unsafe {
-            DestroyWindow(hwnd);
-        },
+        tray::CMD_TRAY_EXIT => {
+            // SAFETY: `hwnd` is our owned main controller window; destroying it terminates the UI message loop cleanly.
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+        }
         _ => {}
     }
 }
@@ -202,7 +206,7 @@ pub fn action_trigger_voice() {
 
 pub fn action_convert_clipboard(force_strip_accents: bool) {
     let owner = main_window::main_hwnd();
-    let Some(raw) = get_clipboard_text(owner) else {
+    let Some(mut raw) = get_clipboard_text(owner) else {
         let _ = with_state(|st| {
             st.status_banner =
                 "Clipboard hiện chưa có văn bản để chuyển đổi. Hãy sao chép (Ctrl+C) đoạn văn bản trước.".to_string();
@@ -214,6 +218,7 @@ pub fn action_convert_clipboard(force_strip_accents: bool) {
     let Some((src, dst, case_mode)) =
         with_state(|st| (st.conv_source, st.conv_target, st.conv_case))
     else {
+        secure_zero_string(&mut raw);
         return;
     };
 
@@ -228,9 +233,11 @@ pub fn action_convert_clipboard(force_strip_accents: bool) {
         case_mode
     };
 
-    let converted = convert_text(&raw, src, effective_dst, effective_case);
+    let mut converted = convert_text(&raw, src, effective_dst, effective_case);
     let char_count = converted.chars().count();
     let ok = set_clipboard_text(owner, &converted);
+    secure_zero_string(&mut raw);
+    secure_zero_string(&mut converted);
 
     let _ = with_state(|st| {
         if ok {
@@ -286,8 +293,8 @@ pub fn action_retro_fix_selection(capslock_mode: bool) {
     }
 
     if copied {
-        if let Some(selected) = get_clipboard_text(owner) {
-            let fixed = if capslock_mode {
+        if let Some(mut selected) = get_clipboard_text(owner) {
+            let mut fixed = if capslock_mode {
                 fix_inverted_capslock(&selected)
             } else {
                 retro_fix_vietnamese(&selected, method, modern_ortho)
@@ -309,6 +316,8 @@ pub fn action_retro_fix_selection(capslock_mode: bool) {
                 set_internal_clipboard_guard(true);
                 send_clean_ctrl_shortcut(VK_V as u16);
             }
+            secure_zero_string(&mut selected);
+            secure_zero_string(&mut fixed);
         }
     } else {
         let _ = with_state(|st| {

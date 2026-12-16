@@ -106,12 +106,10 @@ impl WindowsVersion {
 }
 
 pub fn detect_windows_version() -> WindowsVersion {
+    // SAFETY: Queries `RtlGetVersion` dynamically from loaded `ntdll.dll` into a zero-initialized `OsVersionInfoExW`.
     unsafe {
         let ntdll = to_wide_null("ntdll.dll");
-        let mut hmod = GetModuleHandleW(ntdll.as_ptr());
-        if hmod == 0 {
-            hmod = LoadLibraryW(ntdll.as_ptr());
-        }
+        let hmod = GetModuleHandleW(ntdll.as_ptr());
         if hmod != 0 {
             let proc_addr = GetProcAddress(hmod, c"RtlGetVersion".as_ptr());
             if !proc_addr.is_null() {

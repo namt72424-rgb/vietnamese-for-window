@@ -34,13 +34,16 @@ use vietnamese_for_window::platform::clipboard::{
     push_ram_clipboard_item, wipe_ram_clipboard_history, MAX_CLIPBOARD_HISTORY,
 };
 use vietnamese_for_window::platform::fullscreen::{
-    evaluate_game_mode_directive, is_protected_game_process, GameHookDirective,
+    evaluate_game_mode_directive, is_known_desktop_productivity_app, is_protected_game_process,
+    GameHookDirective,
 };
 use vietnamese_for_window::platform::hardware::{
     classify_gpu_adapter, resolve_effective_profile, select_optimal_profile, HardwareReport,
     HardwareSpecs, PerformanceProfile,
 };
-use vietnamese_for_window::platform::sender::build_replacement_inputs;
+use vietnamese_for_window::platform::sender::{
+    build_replacement_inputs, hardware_scan_code_for_vk,
+};
 use vietnamese_for_window::ui::floating_bar::{
     fade_step_delta, idle_orb_alpha, is_drag_gesture, orb_diameter_px, snap_orb_x_to_edge,
     ORB_IDLE_DELAY_MS, ORB_TOGGLE_FLASH_MS,
@@ -1653,6 +1656,28 @@ fn game_mode_01_protected_process_and_hook_suspension() {
 }
 
 #[test]
+fn game_mode_02_productivity_fullscreen_keeps_hook_active() {
+    assert!(is_known_desktop_productivity_app("chrome.exe"));
+    assert!(is_known_desktop_productivity_app("MSEdge.EXE"));
+    assert!(is_known_desktop_productivity_app("Code.exe"));
+    assert!(is_known_desktop_productivity_app("POWERPNT.EXE"));
+    assert!(!is_known_desktop_productivity_app("valorant.exe"));
+    assert!(!is_known_desktop_productivity_app("unknown_dx12_game.exe"));
+
+    let f11_in_browser_game_fs = false;
+    assert_eq!(
+        evaluate_game_mode_directive(f11_in_browser_game_fs, false, true),
+        GameHookDirective::KeepActive
+    );
+
+    let unknown_game_fs = true;
+    assert_eq!(
+        evaluate_game_mode_directive(unknown_game_fs, false, true),
+        GameHookDirective::SuspendForGame
+    );
+}
+
+#[test]
 fn sender_01_injection_strategy_and_atomic_batch() {
     assert_eq!(
         classify_injection_strategy("chrome.exe"),
@@ -1667,8 +1692,15 @@ fn sender_01_injection_strategy_and_atomic_batch() {
         InjectionStrategy::StandardBatch
     );
 
+    assert_eq!(hardware_scan_code_for_vk(0x08), 0x0E);
+    assert_eq!(hardware_scan_code_for_vk(0x0D), 0x1C);
     let batch = build_replacement_inputs(2, "Việt", InjectionStrategy::ChromiumOmnibox);
     assert_eq!(batch.len(), 12);
+    // SAFETY: Union variant `ki` was initialized for `INPUT_KEYBOARD` events.
+    unsafe {
+        assert_eq!(batch[0].u.ki.w_vk, 0x08);
+        assert_eq!(batch[0].u.ki.w_scan, 0x0E);
+    }
 }
 
 #[cfg(windows)]

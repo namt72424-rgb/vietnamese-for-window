@@ -5,15 +5,17 @@ use crate::config::{OutputCharset, ThemeMode};
 use crate::engine::converter::{
     encode_from_unicode, remove_vietnamese_accents, transform_case, CaseTransform,
 };
+use crate::engine::secure_mem::secure_zero_string;
 use crate::platform::clipboard::wipe_ram_clipboard_history;
 use crate::platform::compat::{apply_modern_window_chrome_ex, get_window_dpi, scale_by_dpi};
 use crate::platform::hardware::PerformanceProfile;
 use crate::platform::hook::with_state;
+use crate::platform::raii::OwnedGdiObj;
 use crate::platform::sender::send_unicode_text;
 use crate::platform::{
     get_x_lparam, get_y_lparam, loword, to_wide_null, CreateWindowExW, DefWindowProcW,
-    DeleteObject, GetClientRect, GetModuleHandleW, InvalidateRect, IsWindowVisible, LoadCursorW,
-    RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetClientRect, GetForegroundWindow, GetModuleHandleW, InvalidateRect, IsWindowVisible,
+    LoadCursorW, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow,
     SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE,
     DT_VCENTER, HWND, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LPARAM, LRESULT, RECT, SPI_GETWORKAREA,
     SW_HIDE, SW_SHOW, UINT, VK_ESCAPE, VK_TAB, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN,
@@ -71,10 +73,11 @@ pub fn toggle_spotlight_palette() {
     if hwnd == 0 {
         return;
     }
+    // SAFETY: Toggles visibility of our owned Spotlight popup `hwnd` and restores focus when closing.
     unsafe {
         if IsWindowVisible(hwnd) != 0 {
             ShowWindow(hwnd, SW_HIDE);
-            restore_previous_editor_focus();
+            let _ = restore_previous_editor_focus();
         } else {
             sync_spotlight_palette();
             ShowWindow(hwnd, SW_SHOW);
@@ -100,6 +103,7 @@ pub fn sync_spotlight_palette() {
     let dpi = get_window_dpi(hwnd);
     let (w, h) = palette_size(dpi, elder);
     let mut work = RECT::new(0, 0, 1920, 1080);
+    // SAFETY: Queries monitor work area and repositions our owned Spotlight popup `hwnd`.
     unsafe {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0);
         let x = work.left + ((work.width() - w) / 2).max(12);
@@ -122,6 +126,7 @@ fn ensure_palette_window() -> HWND {
     if existing != 0 {
         return existing;
     }
+    // SAFETY: Registers Spotlight popup window class and creates our owned topmost popup window.
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = to_wide_null(CLASS_NAME);
@@ -165,13 +170,24 @@ fn ensure_palette_window() -> HWND {
     }
 }
 
-fn restore_previous_editor_focus() {
+fn restore_previous_editor_focus() -> bool {
     let target = with_state(|st| st.foreground.last_external_hwnd()).unwrap_or(0);
-    if target != 0 {
-        unsafe {
-            SetForegroundWindow(target);
-        }
+    if target == 0 {
+        return false;
     }
+    // SAFETY: Checks current foreground handle and returns focus to the tracked external editor `HWND`.
+    let switched = unsafe {
+        if GetForegroundWindow() != target {
+            SetForegroundWindow(target);
+            true
+        } else {
+            false
+        }
+    };
+    if switched {
+        std::thread::sleep(std::time::Duration::from_millis(18));
+    }
+    switched
 }
 
 fn build_palette_zones(rc: RECT, dpi: u32, tab: i32, clip_len: usize) -> Vec<PaletteZone> {
@@ -284,6 +300,7 @@ fn build_palette_zones(rc: RECT, dpi: u32, tab: i32, clip_len: usize) -> Vec<Pal
 
 fn current_zones(hwnd: HWND) -> Vec<PaletteZone> {
     let mut rc = RECT::default();
+    // SAFETY: `hwnd` is our valid Spotlight popup window handle.
     unsafe {
         GetClientRect(hwnd, &mut rc);
     }
@@ -376,18 +393,23 @@ unsafe extern "system" fn palette_wnd_proc(
 
 fn execute_palette_cmd(hwnd: HWND, cmd: PaletteCmd) {
     match cmd {
-        PaletteCmd::Close => unsafe {
-            ShowWindow(hwnd, SW_HIDE);
-            restore_previous_editor_focus();
-        },
+        PaletteCmd::Close => {
+            // SAFETY: `hwnd` is our owned Spotlight popup window.
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            let _ = restore_previous_editor_focus();
+        }
         PaletteCmd::SelectTab(t) => {
             PALETTE_TAB.store(t, Ordering::SeqCst);
+            // SAFETY: Repaints Spotlight tab body cleanly.
             unsafe {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
         }
         PaletteCmd::ClearClipboardRam => {
             let _ = with_state(|st| wipe_ram_clipboard_history(&mut st.clipboard_history));
+            // SAFETY: Repaints emptied clipboard history panel.
             unsafe {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
@@ -396,10 +418,11 @@ fn execute_palette_cmd(hwnd: HWND, cmd: PaletteCmd) {
         PaletteCmd::PasteClipUpper(idx) => paste_history_slot(hwnd, idx, 1),
         PaletteCmd::PasteClipStripped(idx) => paste_history_slot(hwnd, idx, 2),
         PaletteCmd::InsertSymbol(sym) => {
+            // SAFETY: Hides Spotlight popup before returning focus to target editor.
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
             }
-            restore_previous_editor_focus();
+            let _ = restore_previous_editor_focus();
             let _ = with_state(|st| st.engine.reset());
             send_unicode_text(&sym);
         }
@@ -414,27 +437,30 @@ fn paste_history_slot(hwnd: HWND, idx: usize, transform_kind: u8) {
     })
     .flatten();
 
-    let Some((raw_item, charset)) = maybe_payload else {
+    let Some((mut raw_item, charset)) = maybe_payload else {
         return;
     };
 
+    // SAFETY: Hides Spotlight popup prior to pasting selected RAM-only clipboard item.
     unsafe {
         ShowWindow(hwnd, SW_HIDE);
     }
-    restore_previous_editor_focus();
+    let _ = restore_previous_editor_focus();
 
-    let transformed = match transform_kind {
+    let mut transformed = match transform_kind {
         1 => encode_from_unicode(&transform_case(&raw_item, CaseTransform::Upper), charset),
         2 => remove_vietnamese_accents(&raw_item),
         _ => encode_from_unicode(&raw_item, OutputCharset::Unicode),
     };
     send_unicode_text(&transformed);
+    secure_zero_string(&mut raw_item);
+    secure_zero_string(&mut transformed);
 }
 
 fn paint_palette(hwnd: HWND) {
     let dpi = get_window_dpi(hwnd);
     let tab = PALETTE_TAB.load(Ordering::SeqCst);
-    let (elder, theme_mode, clips) = with_state(|st| {
+    let (elder, theme_mode, mut clips) = with_state(|st| {
         (
             st.config.elder_large_ui,
             st.config.theme_mode,
@@ -460,10 +486,26 @@ fn paint_palette(hwnd: HWND) {
         let tab1_w = scale_by_dpi(214, dpi);
         let close_w = scale_by_dpi(72, dpi);
 
-        let f_tab = create_font(scale_by_dpi(if elder { 15 } else { 13 }, dpi), 700);
-        let f_body = create_font(scale_by_dpi(if elder { 15 } else { 13 }, dpi), 500);
-        let f_sub = create_font(scale_by_dpi(if elder { 13 } else { 12 }, dpi), 400);
-        let f_sym = create_font(scale_by_dpi(if elder { 19 } else { 17 }, dpi), 600);
+        let _f_tab = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 15 } else { 13 }, dpi),
+            700,
+        ));
+        let _f_body = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 15 } else { 13 }, dpi),
+            500,
+        ));
+        let _f_sub = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 13 } else { 12 }, dpi),
+            400,
+        ));
+        let _f_sym = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 19 } else { 17 }, dpi),
+            600,
+        ));
+        let f_tab = _f_tab.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let f_body = _f_body.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let f_sub = _f_sub.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let f_sym = _f_sym.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
         let rad = scale_by_dpi(8, dpi);
 
         draw_pill_button(
@@ -686,12 +728,6 @@ fn paint_palette(hwnd: HWND) {
                 cur_y += cell_h + scale_by_dpi(12, dpi);
             }
         }
-
-        unsafe {
-            DeleteObject(f_tab);
-            DeleteObject(f_body);
-            DeleteObject(f_sub);
-            DeleteObject(f_sym);
-        }
     });
+    wipe_ram_clipboard_history(&mut clips);
 }

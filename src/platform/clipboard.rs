@@ -2,7 +2,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use crate::engine::secure_mem::secure_zero_string;
+use crate::engine::secure_mem::{secure_zero_string, secure_zero_vec};
 use crate::platform::raii::ClipboardLock;
 use crate::platform::{
     to_wide_null, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, GlobalAlloc,
@@ -23,14 +23,17 @@ struct ExcludedClipboardFormats {
 static EXCLUDED_FORMATS: OnceLock<ExcludedClipboardFormats> = OnceLock::new();
 
 fn excluded_formats() -> &'static ExcludedClipboardFormats {
-    EXCLUDED_FORMATS.get_or_init(|| unsafe {
-        let f1 = to_wide_null("ExcludeClipboardContentFromMonitorProcessing");
-        let f2 = to_wide_null("CanIncludeInClipboardHistory");
-        let f3 = to_wide_null("Clipboard Viewer Ignore");
-        ExcludedClipboardFormats {
-            exclude_monitor: RegisterClipboardFormatW(f1.as_ptr()),
-            can_include_history: RegisterClipboardFormatW(f2.as_ptr()),
-            viewer_ignore: RegisterClipboardFormatW(f3.as_ptr()),
+    EXCLUDED_FORMATS.get_or_init(|| {
+        // SAFETY: Registers standard Windows clipboard exclusion format names once via `OnceLock`.
+        unsafe {
+            let f1 = to_wide_null("ExcludeClipboardContentFromMonitorProcessing");
+            let f2 = to_wide_null("CanIncludeInClipboardHistory");
+            let f3 = to_wide_null("Clipboard Viewer Ignore");
+            ExcludedClipboardFormats {
+                exclude_monitor: RegisterClipboardFormatW(f1.as_ptr()),
+                can_include_history: RegisterClipboardFormatW(f2.as_ptr()),
+                viewer_ignore: RegisterClipboardFormatW(f3.as_ptr()),
+            }
         }
     })
 }
@@ -44,11 +47,13 @@ pub fn is_internal_clipboard_guard_active() -> bool {
 }
 
 pub fn clipboard_sequence_number() -> u32 {
+    // SAFETY: `GetClipboardSequenceNumber` reads the global Win32 clipboard sequence counter without pointers.
     unsafe { GetClipboardSequenceNumber() }
 }
 
 pub fn is_clipboard_marked_sensitive(owner: HWND) -> bool {
     let fmts = excluded_formats();
+    // SAFETY: Queries standard exclusion clipboard formats and opens `CanIncludeInClipboardHistory` `DWORD` under `ClipboardLock`.
     unsafe {
         if fmts.exclude_monitor != 0 && IsClipboardFormatAvailable(fmts.exclude_monitor) != 0 {
             return true;
@@ -121,10 +126,12 @@ pub fn capture_clipboard_update_into_ram(owner: HWND, history: &mut Vec<String>)
     if sensitive {
         return false;
     }
-    let Some(text) = get_clipboard_text(owner) else {
+    let Some(mut text) = get_clipboard_text(owner) else {
         return false;
     };
-    push_ram_clipboard_item(history, &text, false)
+    let ok = push_ram_clipboard_item(history, &text, false);
+    secure_zero_string(&mut text);
+    ok
 }
 
 pub fn get_clipboard_text(owner: HWND) -> Option<String> {
@@ -161,8 +168,13 @@ pub fn get_clipboard_text(owner: HWND) -> Option<String> {
 pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
-    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    let ok = write_utf16_clipboard(owner, &wide);
+    secure_zero_vec(&mut wide, 0);
+    ok
+}
 
+fn write_utf16_clipboard(owner: HWND, wide: &[u16]) -> bool {
+    let byte_len = std::mem::size_of_val(wide);
     // SAFETY: `ClipboardLock` ensures `CloseClipboard` always runs, and `hmem` is freed if `SetClipboardData` rejects ownership.
     unsafe {
         let Some(_clip) = ClipboardLock::open(owner) else {

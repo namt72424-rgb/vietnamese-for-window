@@ -1,14 +1,16 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use crate::config::ThemeMode;
-use crate::platform::compat::{apply_modern_window_chrome, get_window_dpi, scale_by_dpi};
+use crate::platform::compat::{apply_modern_window_chrome_ex, get_window_dpi, scale_by_dpi};
+use crate::platform::hardware::PerformanceProfile;
 use crate::platform::hook::with_state;
+use crate::platform::raii::OwnedGdiObj;
 use crate::platform::{
-    to_wide_null, CreateWindowExW, DefWindowProcW, DeleteObject, GetModuleHandleW, InvalidateRect,
-    LoadCursorW, RegisterClassExW, SetForegroundWindow, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HWND, IDC_ARROW, LPARAM, LRESULT, RECT,
-    SW_HIDE, SW_RESTORE, SW_SHOW, UINT, WM_CLOSE, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WPARAM,
-    WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    to_wide_null, CreateWindowExW, DefWindowProcW, GetModuleHandleW, InvalidateRect, LoadCursorW,
+    RegisterClassExW, SetForegroundWindow, ShowWindow, CS_HREDRAW, CS_VREDRAW, DT_LEFT,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HWND, IDC_ARROW, LPARAM, LRESULT, RECT, SW_HIDE,
+    SW_RESTORE, SW_SHOW, UINT, WM_CLOSE, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WPARAM, WS_CAPTION,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use crate::ui::main_window::hidden_owner_hwnd;
 use crate::ui::theme::{
@@ -24,6 +26,7 @@ pub fn show_cheat_sheet_window() {
     let existing = CHEAT_HWND.load(Ordering::SeqCst);
     if existing != 0 {
         sync_cheat_sheet_window();
+        // SAFETY: Restores and focuses our existing Cheat Sheet `HWND`.
         unsafe {
             ShowWindow(existing, SW_RESTORE);
             ShowWindow(existing, SW_SHOW);
@@ -32,6 +35,7 @@ pub fn show_cheat_sheet_window() {
         return;
     }
 
+    // SAFETY: Registers Cheat Sheet window class and creates our owned helper window parented to `hidden_owner_hwnd()`.
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = to_wide_null(CLASS_NAME);
@@ -53,8 +57,14 @@ pub fn show_cheat_sheet_window() {
         RegisterClassExW(&wc);
 
         let dpi = get_window_dpi(0);
-        let (elder, theme_mode) = with_state(|st| (st.config.elder_large_ui, st.config.theme_mode))
-            .unwrap_or((false, ThemeMode::Auto));
+        let (elder, theme_mode, profile) = with_state(|st| {
+            (
+                st.config.elder_large_ui,
+                st.config.theme_mode,
+                st.effective_performance_profile(),
+            )
+        })
+        .unwrap_or((false, ThemeMode::Auto, PerformanceProfile::Balanced));
         let w = scale_by_dpi(if elder { 780 } else { 700 }, dpi);
         let h = scale_by_dpi(if elder { 560 } else { 490 }, dpi);
 
@@ -77,7 +87,12 @@ pub fn show_cheat_sheet_window() {
         if hwnd != 0 {
             CHEAT_HWND.store(hwnd, Ordering::SeqCst);
             let pal = resolve_palette(theme_mode);
-            apply_modern_window_chrome(hwnd, pal.is_dark, false);
+            apply_modern_window_chrome_ex(
+                hwnd,
+                pal.is_dark,
+                false,
+                profile.allows_rounded_corners(),
+            );
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
         }
@@ -89,9 +104,12 @@ pub fn sync_cheat_sheet_window() {
     if hwnd == 0 {
         return;
     }
-    let theme_mode = with_state(|st| st.config.theme_mode).unwrap_or(ThemeMode::Auto);
+    let (theme_mode, profile) =
+        with_state(|st| (st.config.theme_mode, st.effective_performance_profile()))
+            .unwrap_or((ThemeMode::Auto, PerformanceProfile::Balanced));
     let pal = resolve_palette(theme_mode);
-    apply_modern_window_chrome(hwnd, pal.is_dark, false);
+    apply_modern_window_chrome_ex(hwnd, pal.is_dark, false, profile.allows_rounded_corners());
+    // SAFETY: Requests repaint of Cheat Sheet client area.
     unsafe {
         InvalidateRect(hwnd, std::ptr::null(), 0);
     }
@@ -128,9 +146,21 @@ fn paint_cheat_sheet(hwnd: HWND) {
 
         let pad = scale_by_dpi(18, dpi);
         let gap = scale_by_dpi(14, dpi);
-        let h_font = create_font(scale_by_dpi(if elder { 21 } else { 19 }, dpi), 700);
-        let c_title = create_font(scale_by_dpi(if elder { 17 } else { 15 }, dpi), 700);
-        let body_font = create_font(scale_by_dpi(if elder { 15 } else { 13 }, dpi), 400);
+        let _h_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 21 } else { 19 }, dpi),
+            700,
+        ));
+        let _c_title = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 17 } else { 15 }, dpi),
+            700,
+        ));
+        let _body_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 15 } else { 13 }, dpi),
+            400,
+        ));
+        let h_font = _h_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let c_title = _c_title.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let body_font = _body_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
 
         draw_text_box(
             hdc,
@@ -162,8 +192,8 @@ fn paint_cheat_sheet(hwnd: HWND) {
                 RECT::new(pad, grid_top + row_h + gap, pad + col_w, rc.bottom - pad),
             ),
             (
-                "4. Dành cho Người lớn tuổi & Phím tắt nhanh",
-                "• Đổi nhanh Tiếng Việt (V) / Tiếng Anh (E):  Ctrl + Shift  hoặc  Alt + Z\n• Bàn phím ảo Tiếng Việt 1 chạm:  Ctrl + Shift + F7  (Bấm chuột chọn chữ có dấu sẵn, không mất con trỏ văn bản)\n• Nói ra chữ Tiếng Việt: bấm nút [Nói] trên Thanh nổi Mini (Win + H)\n• Chuyển mã Clipboard tức thì:  Ctrl + Shift + F6",
+                "4. Phím tắt v2.0 & Trợ năng 1 chạm",
+                "• Đổi Việt (V) / Anh (E): Ctrl + Shift hoặc Alt + Z\n• Cứu chữ quên bật Việt: Ctrl + Shift + R   |   Sửa CapsLock: Ctrl + Shift + K\n• Spotlight Clipboard & Ký tự: Ctrl + Alt + Space   |   Chuyển mã: Ctrl + Shift + F6\n• Bàn phím ảo 1 chạm: Ctrl + Shift + F7   |   Nói ra chữ (Win+H): Menu Bong bóng tròn",
                 RECT::new(
                     pad + col_w + gap,
                     grid_top + row_h + gap,
@@ -203,12 +233,6 @@ fn paint_cheat_sheet(hwnd: HWND) {
                 pal.text_secondary,
                 DT_LEFT | DT_WORDBREAK,
             );
-        }
-
-        unsafe {
-            DeleteObject(h_font);
-            DeleteObject(c_title);
-            DeleteObject(body_font);
         }
     });
 }

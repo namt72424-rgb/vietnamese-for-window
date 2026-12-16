@@ -3,13 +3,15 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 
 use crate::config::{OutputCharset, ThemeMode};
 use crate::engine::converter::{encode_from_unicode, transform_case, CaseTransform};
-use crate::platform::compat::{apply_modern_window_chrome, get_window_dpi, scale_by_dpi};
+use crate::platform::compat::{apply_modern_window_chrome_ex, get_window_dpi, scale_by_dpi};
+use crate::platform::hardware::PerformanceProfile;
 use crate::platform::hook::with_state;
+use crate::platform::raii::OwnedGdiObj;
 use crate::platform::sender::{send_unicode_text, send_virtual_key_tap};
 use crate::platform::{
-    get_x_lparam, get_y_lparam, to_wide_null, CreateWindowExW, DefWindowProcW, DeleteObject,
-    GetClientRect, GetCursorPos, GetModuleHandleW, GetWindowRect, InvalidateRect, IsWindowVisible,
-    LoadCursorW, RegisterClassExW, ReleaseCapture, SetCapture, SetCursor, SetWindowPos, ShowWindow,
+    get_x_lparam, get_y_lparam, to_wide_null, CreateWindowExW, DefWindowProcW, GetClientRect,
+    GetCursorPos, GetModuleHandleW, GetWindowRect, InvalidateRect, IsWindowVisible, LoadCursorW,
+    RegisterClassExW, ReleaseCapture, SetCapture, SetCursor, SetWindowPos, ShowWindow,
     SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HWND,
     HWND_TOPMOST, IDC_ARROW, IDC_HAND, LPARAM, LRESULT, MA_NOACTIVATE, POINT, RECT,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, UINT,
@@ -83,6 +85,7 @@ pub fn toggle_osk_window() {
     if hwnd == 0 {
         return;
     }
+    // SAFETY: Shows or hides our owned non-activating on-screen keyboard window.
     unsafe {
         if IsWindowVisible(hwnd) != 0 {
             ShowWindow(hwnd, SW_HIDE);
@@ -98,15 +101,20 @@ pub fn sync_osk_window() {
     if hwnd == 0 {
         return;
     }
-    let Some((elder, theme_mode)) =
-        with_state(|st| (st.config.elder_large_ui, st.config.theme_mode))
-    else {
+    let Some((elder, theme_mode, profile)) = with_state(|st| {
+        (
+            st.config.elder_large_ui,
+            st.config.theme_mode,
+            st.effective_performance_profile(),
+        )
+    }) else {
         return;
     };
     let dpi = get_window_dpi(hwnd);
     let (w, h) = osk_dimensions(dpi, elder);
     let pal = resolve_palette(theme_mode);
-    apply_modern_window_chrome(hwnd, pal.is_dark, false);
+    apply_modern_window_chrome_ex(hwnd, pal.is_dark, false, profile.allows_rounded_corners());
+    // SAFETY: Resizes our owned OSK window without activating it and requests repaint.
     unsafe {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_NOACTIVATE | 0x0002);
         InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -119,6 +127,7 @@ fn ensure_osk_window() -> HWND {
         return existing;
     }
 
+    // SAFETY: Registers OSK window class and creates our owned topmost non-activating tool window.
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = to_wide_null(CLASS_NAME);
@@ -139,8 +148,14 @@ fn ensure_osk_window() -> HWND {
         RegisterClassExW(&wc);
 
         let dpi = get_window_dpi(0);
-        let (elder, theme_mode) = with_state(|st| (st.config.elder_large_ui, st.config.theme_mode))
-            .unwrap_or((false, ThemeMode::Auto));
+        let (elder, theme_mode, profile) = with_state(|st| {
+            (
+                st.config.elder_large_ui,
+                st.config.theme_mode,
+                st.effective_performance_profile(),
+            )
+        })
+        .unwrap_or((false, ThemeMode::Auto, PerformanceProfile::Balanced));
         let (w, h) = osk_dimensions(dpi, elder);
 
         let mut work = RECT::new(0, 0, 1280, 720);
@@ -166,7 +181,12 @@ fn ensure_osk_window() -> HWND {
         if hwnd != 0 {
             OSK_HWND.store(hwnd, Ordering::SeqCst);
             let pal = resolve_palette(theme_mode);
-            apply_modern_window_chrome(hwnd, pal.is_dark, false);
+            apply_modern_window_chrome_ex(
+                hwnd,
+                pal.is_dark,
+                false,
+                profile.allows_rounded_corners(),
+            );
         }
         hwnd
     }
@@ -557,17 +577,22 @@ unsafe extern "system" fn osk_wnd_proc(
 
 fn handle_osk_action(hwnd: HWND, action: OskAction) {
     match action {
-        OskAction::Close => unsafe {
-            ShowWindow(hwnd, SW_HIDE);
-        },
+        OskAction::Close => {
+            // SAFETY: Hides our owned OSK window cleanly.
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
         OskAction::SelectFamily(idx) => {
             let _ = with_state(|st| st.osk_selected_vowel = idx);
+            // SAFETY: Repaints OSK vowel variants row.
             unsafe {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
         }
         OskAction::ToggleShift => {
             let _ = with_state(|st| st.osk_uppercase = !st.osk_uppercase);
+            // SAFETY: Repaints OSK key labels after case toggle.
             unsafe {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
@@ -632,9 +657,21 @@ fn paint_osk(hwnd: HWND) {
             rc.right - scale_by_dpi(185, dpi),
             scale_by_dpi(44, dpi),
         );
-        let title_font = create_font(scale_by_dpi(if elder { 17 } else { 15 }, dpi), 700);
-        let key_font = create_font(scale_by_dpi(if elder { 17 } else { 14 }, dpi), 600);
-        let accent_font = create_font(scale_by_dpi(if elder { 18 } else { 15 }, dpi), 700);
+        let _title_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 17 } else { 15 }, dpi),
+            700,
+        ));
+        let _key_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 17 } else { 14 }, dpi),
+            600,
+        ));
+        let _accent_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 18 } else { 15 }, dpi),
+            700,
+        ));
+        let title_font = _title_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let key_font = _key_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let accent_font = _accent_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
 
         draw_text_box(
             hdc,
@@ -675,12 +712,6 @@ fn paint_osk(hwnd: HWND) {
                 radius,
                 font,
             );
-        }
-
-        unsafe {
-            DeleteObject(title_font);
-            DeleteObject(key_font);
-            DeleteObject(accent_font);
         }
     });
 }

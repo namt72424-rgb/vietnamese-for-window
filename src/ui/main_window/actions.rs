@@ -5,8 +5,8 @@ use crate::config::AppConfig;
 use crate::platform::auto_clicker::clamp_safe_interval_ms;
 use crate::platform::autostart::set_autostart_enabled;
 use crate::platform::fullscreen::{
-    detect_foreground_protected_game, evaluate_game_mode_directive,
-    is_fullscreen_game_or_presentation, GameHookDirective,
+    detect_foreground_protected_game, evaluate_game_mode_directive, probe_foreground_fullscreen,
+    GameHookDirective,
 };
 use crate::platform::hook::{
     are_hooks_installed, is_hook_suspended_for_game, reinstall_global_hooks,
@@ -34,10 +34,12 @@ pub(super) fn handle_foreground_and_watchdog_tick() {
         return;
     };
 
-    let is_fs = is_fullscreen_game_or_presentation(own_pid);
+    let fs_probe = probe_foreground_fullscreen(own_pid);
     let is_game_proc = detect_foreground_protected_game(own_pid, &exclusions);
-    let directive = evaluate_game_mode_directive(is_fs, is_game_proc, suspend_in_games);
-    let effective_game_active = is_fs || is_game_proc;
+    let directive =
+        evaluate_game_mode_directive(fs_probe.game_fullscreen, is_game_proc, suspend_in_games);
+    let overlay_obscured = fs_probe.overlay_fullscreen || is_game_proc;
+    let game_mode_active = fs_probe.game_fullscreen || is_game_proc;
 
     let mut hook_transitioned = false;
     if directive == GameHookDirective::SuspendForGame && !is_hook_suspended_for_game() {
@@ -57,21 +59,30 @@ pub(super) fn handle_foreground_and_watchdog_tick() {
         let mut caret = false;
         let mut just_entered_fs = false;
 
-        if effective_game_active != st.fullscreen_active || is_game_proc != st.protected_game_active
-        {
-            st.fullscreen_active = effective_game_active;
+        if overlay_obscured != st.fullscreen_active || is_game_proc != st.protected_game_active {
+            st.fullscreen_active = overlay_obscured;
             st.protected_game_active = is_game_proc;
             refresh = true;
-            if effective_game_active {
+            if overlay_obscured {
                 just_entered_fs = true;
-                if st.config.auto_english_in_fullscreen && st.config.vietnamese_enabled {
-                    st.pre_fullscreen_vn = Some(true);
-                    st.config.vietnamese_enabled = false;
-                    st.engine.reset();
-                }
-            } else if let Some(prev) = st.pre_fullscreen_vn.take() {
+            }
+        }
+
+        if game_mode_active {
+            if st.config.auto_english_in_fullscreen
+                && st.config.vietnamese_enabled
+                && st.pre_fullscreen_vn.is_none()
+            {
+                st.pre_fullscreen_vn = Some(true);
+                st.config.vietnamese_enabled = false;
+                st.engine.reset();
+                refresh = true;
+            }
+        } else if let Some(prev) = st.pre_fullscreen_vn.take() {
+            if st.config.vietnamese_enabled != prev {
                 st.config.vietnamese_enabled = prev;
                 st.engine.reset();
+                refresh = true;
             }
         }
 

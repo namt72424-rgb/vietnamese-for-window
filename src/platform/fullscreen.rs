@@ -41,10 +41,67 @@ pub const BUILTIN_PROTECTED_GAME_PROCESSES: &[&str] = &[
     "vgtray.exe",
 ];
 
+pub const KNOWN_DESKTOP_PRODUCTIVITY_APPS: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "coccoc.exe",
+    "browser.exe",
+    "chromium.exe",
+    "waterfox.exe",
+    "zen.exe",
+    "code.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "devenv.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    "sublime_text.exe",
+    "zed.exe",
+    "obsidian.exe",
+    "notion.exe",
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "onenote.exe",
+    "soffice.bin",
+    "wps.exe",
+    "acrobat.exe",
+    "acrord32.exe",
+    "foxitreader.exe",
+    "discord.exe",
+    "slack.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "zalo.exe",
+    "telegram.exe",
+    "windowsterminal.exe",
+    "wt.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "conhost.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "mintty.exe",
+    "putty.exe",
+    "kitty.exe",
+    "explorer.exe",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameHookDirective {
     KeepActive,
     SuspendForGame,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FullscreenProbe {
+    pub overlay_fullscreen: bool,
+    pub game_fullscreen: bool,
 }
 
 pub fn is_protected_game_process(exe_name: &str, custom_exclusions: &[String]) -> bool {
@@ -58,6 +115,11 @@ pub fn is_protected_game_process(exe_name: &str, custom_exclusions: &[String]) -
     custom_exclusions
         .iter()
         .any(|custom| custom.trim().eq_ignore_ascii_case(&normalized))
+}
+
+pub fn is_known_desktop_productivity_app(exe_name: &str) -> bool {
+    let normalized = exe_name.trim().to_ascii_lowercase();
+    !normalized.is_empty() && KNOWN_DESKTOP_PRODUCTIVITY_APPS.contains(&normalized.as_str())
 }
 
 pub fn evaluate_game_mode_directive(
@@ -91,58 +153,66 @@ pub fn detect_foreground_protected_game(own_pid: u32, custom_exclusions: &[Strin
     false
 }
 
-pub fn is_fullscreen_game_or_presentation(own_pid: u32) -> bool {
-    if let Some(qstate) = query_user_notification_state() {
-        if qstate == 3 || qstate == 4 {
-            return true;
-        }
+pub fn probe_foreground_fullscreen(own_pid: u32) -> FullscreenProbe {
+    let qstate = query_user_notification_state();
+    if qstate == Some(3) {
+        return FullscreenProbe {
+            overlay_fullscreen: true,
+            game_fullscreen: true,
+        };
     }
 
-    // SAFETY: Inspects foreground window style, bounding rectangle, and monitor bounds for exclusive fullscreen detection.
+    // SAFETY: Inspects foreground window style, bounding rectangle, monitor bounds, and process basename for fullscreen classification.
     unsafe {
         let fg = GetForegroundWindow();
-        if fg == 0 || fg == GetDesktopWindow() || fg == GetShellWindow() {
-            return false;
+        if fg != 0 && fg != GetDesktopWindow() && fg != GetShellWindow() {
+            let mut pid: DWORD = 0;
+            GetWindowThreadProcessId(fg, &mut pid);
+            if pid != 0 && pid != own_pid && !is_shell_background_class(fg) {
+                let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+                let mut wnd_rc = RECT::default();
+                let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                if (style & WS_CAPTION) != WS_CAPTION
+                    && GetWindowRect(fg, &mut wnd_rc) != 0
+                    && mon != 0
+                {
+                    let mut mi: MONITORINFO = std::mem::zeroed();
+                    mi.cb_size = std::mem::size_of::<MONITORINFO>() as DWORD;
+                    if GetMonitorInfoW(mon, &mut mi) != 0
+                        && wnd_rc.left <= mi.rc_monitor.left
+                        && wnd_rc.top <= mi.rc_monitor.top
+                        && wnd_rc.right >= mi.rc_monitor.right
+                        && wnd_rc.bottom >= mi.rc_monitor.bottom
+                        && mi.rc_monitor.width() >= 640
+                        && mi.rc_monitor.height() >= 480
+                    {
+                        let exe = query_process_exe_basename(pid);
+                        let is_prod = exe
+                            .as_deref()
+                            .map(is_known_desktop_productivity_app)
+                            .unwrap_or(false);
+                        return FullscreenProbe {
+                            overlay_fullscreen: true,
+                            game_fullscreen: !is_prod,
+                        };
+                    }
+                }
+            }
         }
-
-        let mut pid: DWORD = 0;
-        GetWindowThreadProcessId(fg, &mut pid);
-        if pid == 0 || pid == own_pid {
-            return false;
-        }
-
-        if is_shell_background_class(fg) {
-            return false;
-        }
-
-        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-        if (style & WS_CAPTION) == WS_CAPTION {
-            return false;
-        }
-
-        let mut wnd_rc = RECT::default();
-        if GetWindowRect(fg, &mut wnd_rc) == 0 {
-            return false;
-        }
-
-        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        if mon == 0 {
-            return false;
-        }
-
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cb_size = std::mem::size_of::<MONITORINFO>() as DWORD;
-        if GetMonitorInfoW(mon, &mut mi) == 0 {
-            return false;
-        }
-
-        wnd_rc.left <= mi.rc_monitor.left
-            && wnd_rc.top <= mi.rc_monitor.top
-            && wnd_rc.right >= mi.rc_monitor.right
-            && wnd_rc.bottom >= mi.rc_monitor.bottom
-            && mi.rc_monitor.width() >= 640
-            && mi.rc_monitor.height() >= 480
     }
+
+    if qstate == Some(4) {
+        return FullscreenProbe {
+            overlay_fullscreen: true,
+            game_fullscreen: false,
+        };
+    }
+
+    FullscreenProbe::default()
+}
+
+pub fn is_fullscreen_game_or_presentation(own_pid: u32) -> bool {
+    probe_foreground_fullscreen(own_pid).overlay_fullscreen
 }
 
 unsafe fn is_shell_background_class(hwnd: HWND) -> bool {

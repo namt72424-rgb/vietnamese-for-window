@@ -30,9 +30,13 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          cargo clippy --all-targets --target x86_64-pc-windows-msvc --features auto-clicker -- -D warnings
+          cargo clippy --all-targets --target i686-pc-windows-msvc -- -D warnings
 
       - name: Run full test suite
-        run: cargo test --target x86_64-pc-windows-msvc
+        run: |
+          cargo test --target x86_64-pc-windows-msvc
+          cargo test --target x86_64-pc-windows-msvc --features auto-clicker
 
       - name: Build x64 static release
         run: cargo build --release --target x86_64-pc-windows-msvc
@@ -44,8 +48,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow.exe" -Force
           Copy-Item "target/x86_64-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow-Portable-x64.exe" -Force
           Copy-Item "target/i686-pc-windows-msvc/release/VietnameseForWindow.exe" "dist/VietnameseForWindow-Portable-x86.exe" -Force
+          if (Test-Path "target/app.ico") { Copy-Item "target/app.ico" "dist/app.ico" -Force }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           & $iscc "/DMyArch=x64" "/DMyBinaryPath=..\target\x86_64-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
@@ -53,7 +59,7 @@ jobs:
           & $iscc "/DMyArch=x86" "/DMyBinaryPath=..\target\i686-pc-windows-msvc\release\VietnameseForWindow.exe" "installer\vietnamese-for-window.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path "dist/SHA256SUMS.txt") { Remove-Item "dist/SHA256SUMS.txt" -Force }
-          Get-ChildItem dist/*.exe | ForEach-Object {
+          Get-ChildItem dist/*.exe | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)" | Add-Content -Path "dist/SHA256SUMS.txt"
           }
@@ -69,9 +75,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist/VietnameseForWindow.exe
             dist/VietnameseForWindow-Setup-x64.exe
             dist/VietnameseForWindow-Setup-x86.exe
             dist/VietnameseForWindow-Portable-x64.exe
             dist/VietnameseForWindow-Portable-x86.exe
+            dist/app.ico
             dist/SHA256SUMS.txt
           generate_release_notes: true

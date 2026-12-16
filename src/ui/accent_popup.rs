@@ -3,13 +3,15 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 
 use crate::config::{OutputCharset, ThemeMode};
 use crate::engine::converter::{encode_from_unicode, transform_case, CaseTransform};
-use crate::platform::compat::{apply_modern_window_chrome, get_window_dpi, scale_by_dpi};
+use crate::platform::compat::{apply_modern_window_chrome_ex, get_window_dpi, scale_by_dpi};
+use crate::platform::hardware::PerformanceProfile;
 use crate::platform::hook::with_state;
+use crate::platform::raii::OwnedGdiObj;
 use crate::platform::sender::{send_unicode_text, send_virtual_key_tap};
 use crate::platform::{
-    get_x_lparam, get_y_lparam, to_wide_null, CreateWindowExW, DefWindowProcW, DeleteObject,
-    GetClientRect, GetCursorPos, GetModuleHandleW, GetWindowRect, InvalidateRect, IsWindowVisible,
-    LoadCursorW, RegisterClassExW, ReleaseCapture, SetCapture, SetCursor, SetWindowPos, ShowWindow,
+    get_x_lparam, get_y_lparam, to_wide_null, CreateWindowExW, DefWindowProcW, GetClientRect,
+    GetCursorPos, GetModuleHandleW, GetWindowRect, InvalidateRect, IsWindowVisible, LoadCursorW,
+    RegisterClassExW, ReleaseCapture, SetCapture, SetCursor, SetWindowPos, ShowWindow,
     SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HWND,
     HWND_TOPMOST, IDC_ARROW, IDC_HAND, LPARAM, LRESULT, MA_NOACTIVATE, POINT, RECT,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, UINT,
@@ -73,10 +75,12 @@ pub fn toggle_accent_popup() {
     if hwnd == 0 {
         return;
     }
+    // SAFETY: Queries visibility and toggles our owned accent picker popup without activating it.
     unsafe {
         let visible = IsWindowVisible(hwnd) != 0;
         let _ = with_state(|st| {
             st.config.show_accent_popup = !visible;
+            let _ = st.config.save_runtime();
         });
         if visible {
             ShowWindow(hwnd, SW_HIDE);
@@ -93,10 +97,11 @@ pub fn sync_accent_popup() {
     if hwnd == 0 {
         return;
     }
-    let Some((elder, theme_mode, show, fullscreen)) = with_state(|st| {
+    let Some((elder, theme_mode, profile, show, fullscreen)) = with_state(|st| {
         (
             st.config.elder_large_ui,
             st.config.theme_mode,
+            st.effective_performance_profile(),
             st.config.show_accent_popup,
             st.fullscreen_active,
         )
@@ -106,7 +111,8 @@ pub fn sync_accent_popup() {
     let dpi = get_window_dpi(hwnd);
     let (w, h) = popup_dimensions(dpi, elder);
     let pal = resolve_palette(theme_mode);
-    apply_modern_window_chrome(hwnd, pal.is_dark, false);
+    apply_modern_window_chrome_ex(hwnd, pal.is_dark, false, profile.allows_rounded_corners());
+    // SAFETY: Updates size and visibility of our owned accent picker popup without stealing focus.
     unsafe {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_NOACTIVATE | 0x0002);
         if show && !fullscreen {
@@ -124,6 +130,7 @@ fn ensure_accent_popup() -> HWND {
         return existing;
     }
 
+    // SAFETY: Registers accent popup class and creates an owned non-activating topmost tool window.
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = to_wide_null(CLASS_NAME);
@@ -144,8 +151,14 @@ fn ensure_accent_popup() -> HWND {
         RegisterClassExW(&wc);
 
         let dpi = get_window_dpi(0);
-        let (elder, theme_mode) = with_state(|st| (st.config.elder_large_ui, st.config.theme_mode))
-            .unwrap_or((false, ThemeMode::Auto));
+        let (elder, theme_mode, profile) = with_state(|st| {
+            (
+                st.config.elder_large_ui,
+                st.config.theme_mode,
+                st.effective_performance_profile(),
+            )
+        })
+        .unwrap_or((false, ThemeMode::Auto, PerformanceProfile::Balanced));
         let (w, h) = popup_dimensions(dpi, elder);
 
         let mut work = RECT::new(0, 0, 1280, 720);
@@ -171,7 +184,12 @@ fn ensure_accent_popup() -> HWND {
         if hwnd != 0 {
             ACCENT_HWND.store(hwnd, Ordering::SeqCst);
             let pal = resolve_palette(theme_mode);
-            apply_modern_window_chrome(hwnd, pal.is_dark, false);
+            apply_modern_window_chrome_ex(
+                hwnd,
+                pal.is_dark,
+                false,
+                profile.allows_rounded_corners(),
+            );
         }
         hwnd
     }
@@ -265,6 +283,7 @@ fn build_cells(rc: RECT, dpi: u32, uppercase: bool) -> Vec<CellBox> {
 
 fn current_cells(hwnd: HWND) -> Vec<CellBox> {
     let mut rc = RECT::default();
+    // SAFETY: Queries client area bounds of our owned accent popup window.
     unsafe {
         GetClientRect(hwnd, &mut rc);
     }
@@ -318,7 +337,10 @@ unsafe extern "system" fn accent_wnd_proc(
             if let Some(hit) = cells.into_iter().find(|c| c.rect.contains(x, y)) {
                 match hit.cmd {
                     CellCmd::Close => {
-                        let _ = with_state(|st| st.config.show_accent_popup = false);
+                        let _ = with_state(|st| {
+                            st.config.show_accent_popup = false;
+                            let _ = st.config.save_runtime();
+                        });
                         ShowWindow(hwnd, SW_HIDE);
                         crate::ui::floating_bar::sync_floating_bar();
                     }
@@ -387,8 +409,16 @@ fn paint_accent_popup(hwnd: HWND) {
             Some(pal.border),
         );
 
-        let title_font = create_font(scale_by_dpi(if elder { 16 } else { 14 }, dpi), 700);
-        let cell_font = create_font(scale_by_dpi(if elder { 17 } else { 15 }, dpi), 600);
+        let _title_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 16 } else { 14 }, dpi),
+            700,
+        ));
+        let _cell_font = OwnedGdiObj::new(create_font(
+            scale_by_dpi(if elder { 17 } else { 15 }, dpi),
+            600,
+        ));
+        let title_font = _title_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
+        let cell_font = _cell_font.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0);
         let pad = scale_by_dpi(10, dpi);
         draw_text_box(
             hdc,
@@ -425,11 +455,6 @@ fn paint_accent_popup(hwnd: HWND) {
                 rad,
                 cell_font,
             );
-        }
-
-        unsafe {
-            DeleteObject(title_font);
-            DeleteObject(cell_font);
         }
     });
 }

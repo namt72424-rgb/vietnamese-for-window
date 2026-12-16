@@ -65,6 +65,7 @@ pub fn get_mode_icon(hwnd: HWND, vietnamese_enabled: bool) -> HICON {
 }
 
 fn fill_nid(hwnd: HWND, config: &AppConfig) -> NOTIFYICONDATAW {
+    // SAFETY: `NOTIFYICONDATAW` is a plain C struct safely zero-initialized before setting `cb_size`.
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.h_wnd = hwnd;
@@ -91,6 +92,7 @@ fn fill_nid(hwnd: HWND, config: &AppConfig) -> NOTIFYICONDATAW {
 
 pub fn add_tray_icon(hwnd: HWND, config: &AppConfig) {
     let nid = fill_nid(hwnd, config);
+    // SAFETY: `nid` has valid `cb_size` and valid tray owner `hwnd`.
     unsafe {
         Shell_NotifyIconW(NIM_ADD, &nid);
     }
@@ -98,28 +100,33 @@ pub fn add_tray_icon(hwnd: HWND, config: &AppConfig) {
 
 pub fn update_tray_icon(hwnd: HWND, config: &AppConfig) {
     let nid = fill_nid(hwnd, config);
+    // SAFETY: `nid` has valid `cb_size` and valid tray owner `hwnd`.
     unsafe {
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
 pub fn remove_tray_icon(hwnd: HWND) {
+    // SAFETY: `NOTIFYICONDATAW` is zero-initialized with valid `cb_size` and icon handles are destroyed once.
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.h_wnd = hwnd;
     nid.u_id = TRAY_ICON_ID;
+    // SAFETY: Removes tray notification icon for `hwnd` before destroying cached icon handles.
     unsafe {
         Shell_NotifyIconW(NIM_DELETE, &nid);
     }
 
     let vn = ICON_VN.swap(0, Ordering::SeqCst);
     if vn != 0 {
+        // SAFETY: `vn` was swapped out atomically so `DestroyIcon` runs at most once.
         unsafe {
             DestroyIcon(vn);
         }
     }
     let en = ICON_EN.swap(0, Ordering::SeqCst);
     if en != 0 {
+        // SAFETY: `en` was swapped out atomically so `DestroyIcon` runs at most once.
         unsafe {
             DestroyIcon(en);
         }
@@ -129,12 +136,14 @@ pub fn remove_tray_icon(hwnd: HWND) {
 fn append_menu_item(menu: isize, id: u16, checked: bool, label: &str) {
     let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
     let wide = to_wide_null(label);
+    // SAFETY: `menu` is an open popup menu handle and `wide` is null-terminated UTF-16.
     unsafe {
         AppendMenuW(menu, flags, id as usize, wide.as_ptr());
     }
 }
 
 pub fn show_tray_context_menu(hwnd: HWND, config: &AppConfig) -> u16 {
+    // SAFETY: Creates and tracks a synchronous Win32 popup menu owned by `hwnd` and destroys it before returning.
     unsafe {
         let menu = CreatePopupMenu();
         if menu == 0 {
