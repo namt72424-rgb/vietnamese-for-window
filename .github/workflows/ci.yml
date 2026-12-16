@@ -34,11 +34,15 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy lints
-        run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+      - name: Run Clippy lints (default & auto-clicker)
+        run: |
+          cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+          cargo clippy --all-targets --target ${{ matrix.target }} --features auto-clicker -- -D warnings
 
-      - name: Run unit and integration tests
-        run: cargo test --target ${{ matrix.target }}
+      - name: Run unit and integration tests (default & auto-clicker)
+        run: |
+          cargo test --target ${{ matrix.target }}
+          cargo test --target ${{ matrix.target }} --features auto-clicker
 
       - name: Build release executable
         run: cargo build --release --target ${{ matrix.target }}

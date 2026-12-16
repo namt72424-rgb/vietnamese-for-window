@@ -1,3 +1,4 @@
+use crate::platform::app_detect::InjectionStrategy;
 use crate::platform::{
     InputUnion, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     VFW_SYNTHETIC_MAGIC, VK_BACK, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT,
@@ -39,11 +40,15 @@ fn make_unicode_input(unit: u16, key_up: bool) -> INPUT {
     }
 }
 
-pub fn send_replacement(backspaces: usize, text: &str) {
+pub fn build_replacement_inputs(
+    backspaces: usize,
+    text: &str,
+    _strategy: InjectionStrategy,
+) -> Vec<INPUT> {
     let utf16_units: Vec<u16> = text.encode_utf16().collect();
     let total_events = (backspaces * 2) + (utf16_units.len() * 2);
     if total_events == 0 {
-        return;
+        return Vec::new();
     }
 
     let mut events = Vec::with_capacity(total_events);
@@ -62,7 +67,28 @@ pub fn send_replacement(backspaces: usize, text: &str) {
         }
     }
 
+    events
+}
+
+pub fn send_replacement_with_strategy(backspaces: usize, text: &str, strategy: InjectionStrategy) {
+    if strategy == InjectionStrategy::TerminalSafe {
+        if backspaces > 0 {
+            let bs_events = build_replacement_inputs(backspaces, "", strategy);
+            dispatch_inputs(&bs_events);
+        }
+        if !text.is_empty() {
+            let text_events = build_replacement_inputs(0, text, strategy);
+            dispatch_inputs(&text_events);
+        }
+        return;
+    }
+
+    let events = build_replacement_inputs(backspaces, text, strategy);
     dispatch_inputs(&events);
+}
+
+pub fn send_replacement(backspaces: usize, text: &str) {
+    send_replacement_with_strategy(backspaces, text, InjectionStrategy::StandardBatch);
 }
 
 pub fn send_unicode_text(text: &str) {
@@ -108,6 +134,7 @@ fn dispatch_inputs(events: &[INPUT]) {
     if events.is_empty() {
         return;
     }
+    // SAFETY: `events` is a contiguous initialized slice of `INPUT` structs with exact `size_of::<INPUT>()` stride.
     unsafe {
         let _ = SendInput(
             events.len() as u32,

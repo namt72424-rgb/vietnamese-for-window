@@ -2,21 +2,23 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
 
 use crate::config::{OrbIdleOpacity, OrbSize};
+#[cfg(feature = "auto-clicker")]
 use crate::platform::auto_clicker::is_auto_clicker_running;
 use crate::platform::compat::{get_window_dpi, scale_by_dpi};
 use crate::platform::hardware::PerformanceProfile;
 use crate::platform::hook::{controller_hwnd, with_state};
+use crate::platform::raii::{OwnedGdiObj, OwnedMemDc, OwnedScreenDc, SelectedGdiObj};
 use crate::platform::{
-    to_wide_null, CreateCompatibleDC, CreateDIBSection, CreateWindowExW, DefWindowProcW, DeleteDC,
-    DeleteObject, GetCursorPos, GetDC, GetModuleHandleW, GetWindowRect, KillTimer, LoadCursorW,
-    RegisterClassExW, ReleaseCapture, ReleaseDC, SelectObject, SetCapture, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TrackMouseEvent, UpdateLayeredWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, HWND, HWND_TOPMOST, IDC_HAND, LPARAM, LRESULT, MA_NOACTIVATE, POINT, RECT, SIZE,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    TME_LEAVE, TRACKMOUSEEVENT, UINT, ULW_ALPHA, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WPARAM,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    to_wide_null, CreateDIBSection, CreateWindowExW, DefWindowProcW, GetCursorPos,
+    GetModuleHandleW, GetWindowRect, KillTimer, LoadCursorW, RegisterClassExW, ReleaseCapture,
+    SetCapture, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TrackMouseEvent, UpdateLayeredWindow, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, HWND, HWND_TOPMOST, IDC_HAND, LPARAM, LRESULT,
+    MA_NOACTIVATE, POINT, RECT, SIZE, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, TME_LEAVE, TRACKMOUSEEVENT, UINT, ULW_ALPHA, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WPARAM, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use crate::ui::tray::show_tray_context_menu;
 
@@ -666,17 +668,17 @@ unsafe fn render_layered_orb(
     let grid = profile.orb_supersample_grid().max(1);
     let inv_samples = 1.0 / ((grid * grid) as f32);
     let shadow_on = profile.allows_orb_shadow();
+    #[cfg(feature = "auto-clicker")]
     let clicker_on = is_auto_clicker_running();
+    #[cfg(not(feature = "auto-clicker"))]
+    let clicker_on = false;
 
-    let screen_dc = GetDC(0);
-    if screen_dc == 0 {
+    let Some(screen_dc) = OwnedScreenDc::get(0) else {
         return;
-    }
-    let mem_dc = CreateCompatibleDC(screen_dc);
-    if mem_dc == 0 {
-        ReleaseDC(0, screen_dc);
+    };
+    let Some(mem_dc) = OwnedMemDc::create_compatible(screen_dc.as_raw()) else {
         return;
-    }
+    };
 
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmi_header = BITMAPINFOHEADER {
@@ -694,8 +696,17 @@ unsafe fn render_layered_orb(
     };
 
     let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-    let dib = CreateDIBSection(mem_dc, &bmi, 0, &mut bits_ptr, 0, 0);
-    if dib != 0 && !bits_ptr.is_null() {
+    let Some(dib) = OwnedGdiObj::new(CreateDIBSection(
+        mem_dc.as_raw(),
+        &bmi,
+        0,
+        &mut bits_ptr,
+        0,
+        0,
+    )) else {
+        return;
+    };
+    if !bits_ptr.is_null() {
         let pixels = std::slice::from_raw_parts_mut(
             bits_ptr as *mut u8,
             (canvas_sz * canvas_sz * 4) as usize,
@@ -730,7 +741,7 @@ unsafe fn render_layered_orb(
 
         let mut wrc = RECT::default();
         GetWindowRect(hwnd, &mut wrc);
-        let old_obj = SelectObject(mem_dc, dib);
+        let _sel_dib = SelectedGdiObj::select(mem_dc.as_raw(), dib.as_raw());
         let dst_pt = POINT {
             x: wrc.left,
             y: wrc.top,
@@ -748,13 +759,15 @@ unsafe fn render_layered_orb(
         };
 
         UpdateLayeredWindow(
-            hwnd, screen_dc, &dst_pt, &sz, mem_dc, &src_pt, 0, &blend, ULW_ALPHA,
+            hwnd,
+            screen_dc.as_raw(),
+            &dst_pt,
+            &sz,
+            mem_dc.as_raw(),
+            &src_pt,
+            0,
+            &blend,
+            ULW_ALPHA,
         );
-
-        SelectObject(mem_dc, old_obj);
-        DeleteObject(dib);
     }
-
-    DeleteDC(mem_dc);
-    ReleaseDC(0, screen_dc);
 }

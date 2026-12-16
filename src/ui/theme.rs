@@ -2,14 +2,14 @@ use std::ffi::c_void;
 
 use crate::config::ThemeMode;
 use crate::platform::compat::is_system_dark_mode;
+use crate::platform::raii::{OwnedGdiObj, OwnedMemDc, SelectedGdiObj};
 use crate::platform::{
-    rgb, to_wide_null, BeginPaint, BitBlt, CreateBitmap, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreateIconIndirect, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
-    GetClientRect, GetStockObject, RoundRect, SelectObject, SetBkMode, SetTextColor, BITMAPINFO,
-    BITMAPINFOHEADER, CLEARTYPE_QUALITY, COLORREF, DEFAULT_CHARSET, DT_CENTER, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HICON, HWND, ICONINFO, LOGFONTW, NULL_PEN, PAINTSTRUCT,
-    PS_SOLID, RECT, SRCCOPY, TRANSPARENT, UINT,
+    rgb, to_wide_null, BeginPaint, BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateDIBSection,
+    CreateFontIndirectW, CreateIconIndirect, CreatePen, CreateSolidBrush, DrawTextW, Ellipse,
+    EndPaint, FillRect, GetClientRect, GetStockObject, RoundRect, SetBkMode, SetTextColor,
+    BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, COLORREF, DEFAULT_CHARSET, DT_CENTER,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HICON, HWND, ICONINFO, LOGFONTW, NULL_PEN,
+    PAINTSTRUCT, PS_SOLID, RECT, SRCCOPY, TRANSPARENT, UINT,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +96,7 @@ pub fn resolve_palette(mode: ThemeMode) -> ThemePalette {
 }
 
 pub fn paint_double_buffered(hwnd: HWND, paint_fn: impl FnOnce(HDC, RECT)) {
+    // SAFETY: Acquires `BeginPaint` DC, draws into an RAII memory DC/bitmap with null fallbacks, blits once, and restores/frees GDI objects before `EndPaint`.
     unsafe {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let screen_dc = BeginPaint(hwnd, &mut ps);
@@ -108,18 +109,33 @@ pub fn paint_double_buffered(hwnd: HWND, paint_fn: impl FnOnce(HDC, RECT)) {
         let width = rc.width().max(1);
         let height = rc.height().max(1);
 
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        let mem_bmp = CreateCompatibleBitmap(screen_dc, width, height);
-        let old_bmp = SelectObject(mem_dc, mem_bmp);
-        SetBkMode(mem_dc, TRANSPARENT);
+        if let Some(mem_dc) = OwnedMemDc::create_compatible(screen_dc) {
+            if let Some(mem_bmp) =
+                OwnedGdiObj::new(CreateCompatibleBitmap(screen_dc, width, height))
+            {
+                let _sel = SelectedGdiObj::select(mem_dc.as_raw(), mem_bmp.as_raw());
+                SetBkMode(mem_dc.as_raw(), TRANSPARENT);
+                paint_fn(mem_dc.as_raw(), rc);
+                BitBlt(
+                    screen_dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    mem_dc.as_raw(),
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+            } else {
+                SetBkMode(screen_dc, TRANSPARENT);
+                paint_fn(screen_dc, rc);
+            }
+        } else {
+            SetBkMode(screen_dc, TRANSPARENT);
+            paint_fn(screen_dc, rc);
+        }
 
-        paint_fn(mem_dc, rc);
-
-        BitBlt(screen_dc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
-
-        SelectObject(mem_dc, old_bmp);
-        DeleteObject(mem_bmp);
-        DeleteDC(mem_dc);
         EndPaint(hwnd, &ps);
     }
 }
@@ -134,14 +150,16 @@ pub fn create_font(px_height: i32, weight: i32) -> HFONT {
     for (i, &ch) in face.iter().take(31).enumerate() {
         lf.lf_face_name[i] = ch;
     }
+    // SAFETY: `lf` is fully initialized with a null-terminated `Segoe UI` face name.
     unsafe { CreateFontIndirectW(&lf) }
 }
 
 pub fn fill_solid_rect(hdc: HDC, rect: RECT, color: COLORREF) {
+    // SAFETY: `OwnedGdiObj` deletes the created solid brush immediately after `FillRect`.
     unsafe {
-        let brush = CreateSolidBrush(color);
-        FillRect(hdc, &rect, brush);
-        DeleteObject(brush);
+        if let Some(brush) = OwnedGdiObj::new(CreateSolidBrush(color)) {
+            FillRect(hdc, &rect, brush.as_raw());
+        }
     }
 }
 
@@ -152,15 +170,18 @@ pub fn draw_round_box(
     fill_color: COLORREF,
     border_color: Option<COLORREF>,
 ) {
+    // SAFETY: Selected brush and optional pen are unselected via `SelectedGdiObj` before their `OwnedGdiObj` owners drop.
     unsafe {
-        let brush = CreateSolidBrush(fill_color);
-        let (pen, custom_pen) = if let Some(bc) = border_color {
-            (CreatePen(PS_SOLID, 1, bc), true)
-        } else {
-            (GetStockObject(NULL_PEN), false)
+        let Some(brush) = OwnedGdiObj::new(CreateSolidBrush(fill_color)) else {
+            return;
         };
-        let old_brush = SelectObject(hdc, brush);
-        let old_pen = SelectObject(hdc, pen);
+        let custom_pen = border_color.and_then(|bc| OwnedGdiObj::new(CreatePen(PS_SOLID, 1, bc)));
+        let pen_raw = custom_pen
+            .as_ref()
+            .map(OwnedGdiObj::as_raw)
+            .unwrap_or_else(|| GetStockObject(NULL_PEN));
+        let _sel_brush = SelectedGdiObj::select(hdc, brush.as_raw());
+        let _sel_pen = SelectedGdiObj::select(hdc, pen_raw);
         RoundRect(
             hdc,
             rect.left,
@@ -170,12 +191,6 @@ pub fn draw_round_box(
             radius,
             radius,
         );
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(brush);
-        if custom_pen {
-            DeleteObject(pen);
-        }
     }
 }
 
@@ -191,8 +206,9 @@ pub fn draw_text_box(
     if wide.is_empty() {
         return;
     }
+    // SAFETY: Restores the previous font automatically via `SelectedGdiObj` and draws a valid UTF-16 slice.
     unsafe {
-        let old_font = SelectObject(hdc, font);
+        let _sel_font = SelectedGdiObj::select(hdc, font);
         SetTextColor(hdc, color);
         SetBkMode(hdc, TRANSPARENT);
         DrawTextW(
@@ -202,7 +218,6 @@ pub fn draw_text_box(
             &mut rect,
             flags | DT_NOPREFIX,
         );
-        SelectObject(hdc, old_font);
     }
 }
 
@@ -246,21 +261,20 @@ pub fn draw_toggle_switch(hdc: HDC, rect: RECT, checked: bool, palette: &ThemePa
     };
     let knob_top = rect.top + pad;
 
+    // SAFETY: `OwnedGdiObj` + `SelectedGdiObj` restore DC state and delete the brush after `Ellipse`.
     unsafe {
-        let brush = CreateSolidBrush(palette.white);
-        let pen = GetStockObject(NULL_PEN);
-        let ob = SelectObject(hdc, brush);
-        let op = SelectObject(hdc, pen);
-        Ellipse(
-            hdc,
-            knob_left,
-            knob_top,
-            knob_left + knob_d,
-            knob_top + knob_d,
-        );
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        DeleteObject(brush);
+        if let Some(brush) = OwnedGdiObj::new(CreateSolidBrush(palette.white)) {
+            let pen = GetStockObject(NULL_PEN);
+            let _sel_b = SelectedGdiObj::select(hdc, brush.as_raw());
+            let _sel_p = SelectedGdiObj::select(hdc, pen);
+            Ellipse(
+                hdc,
+                knob_left,
+                knob_top,
+                knob_left + knob_d,
+                knob_top + knob_d,
+            );
+        }
     }
 }
 
@@ -357,13 +371,14 @@ pub fn create_runtime_badge_icon(size_px: i32, is_vietnamese: bool) -> HICON {
         bi_clr_important: 0,
     };
 
+    // SAFETY: Allocates a 32-bit DIB section guarded by `OwnedGdiObj`, renders ARGB pixels within bounds, creates an `HICON`, and frees temporary bitmaps.
     unsafe {
         let mut bits_ptr: *mut c_void = std::ptr::null_mut();
-        let color_bmp = CreateDIBSection(0, &bmi, 0, &mut bits_ptr, 0, 0);
-        if color_bmp == 0 || bits_ptr.is_null() {
-            if color_bmp != 0 {
-                DeleteObject(color_bmp);
-            }
+        let Some(color_bmp) = OwnedGdiObj::new(CreateDIBSection(0, &bmi, 0, &mut bits_ptr, 0, 0))
+        else {
+            return 0;
+        };
+        if bits_ptr.is_null() {
             return 0;
         }
 
@@ -400,21 +415,21 @@ pub fn create_runtime_badge_icon(size_px: i32, is_vietnamese: bool) -> HICON {
 
         let mask_stride = (((size + 15) / 16) * 2) as usize;
         let mask_buf = vec![0u8; mask_stride * (size as usize)];
-        let mask_bmp = CreateBitmap(size, size, 1, 1, mask_buf.as_ptr() as *const c_void);
+        let mask_bmp = OwnedGdiObj::new(CreateBitmap(
+            size,
+            size,
+            1,
+            1,
+            mask_buf.as_ptr() as *const c_void,
+        ));
 
         let info = ICONINFO {
             f_icon: 1,
             x_hotspot: 0,
             y_hotspot: 0,
-            hbm_mask: mask_bmp,
-            hbm_color: color_bmp,
+            hbm_mask: mask_bmp.as_ref().map(OwnedGdiObj::as_raw).unwrap_or(0),
+            hbm_color: color_bmp.as_raw(),
         };
-        let icon = CreateIconIndirect(&info);
-
-        if mask_bmp != 0 {
-            DeleteObject(mask_bmp);
-        }
-        DeleteObject(color_bmp);
-        icon
+        CreateIconIndirect(&info)
     }
 }

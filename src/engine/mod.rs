@@ -3,6 +3,7 @@ pub mod english;
 pub mod macro_expand;
 pub mod retro_fix;
 pub mod rules;
+pub mod secure_mem;
 pub mod stats;
 pub mod syllable;
 pub mod telex;
@@ -10,6 +11,7 @@ pub mod viqr;
 pub mod vni;
 
 use crate::config::{AppConfig, InputMethod};
+use crate::engine::secure_mem::secure_zero_string;
 use crate::engine::stats::TypingStats;
 use crate::engine::syllable::SyllableBuffer;
 
@@ -48,18 +50,13 @@ impl InputEngine {
 
     pub fn reset(&mut self) {
         self.buffer.clear();
-        unsafe {
-            self.displayed_text.as_bytes_mut().fill(0);
-            for item in &mut self.displayed_history {
-                item.as_bytes_mut().fill(0);
-            }
-            self.macro_prefix.as_bytes_mut().fill(0);
-            self.english_macro_buf.as_bytes_mut().fill(0);
+        secure_zero_string(&mut self.displayed_text);
+        for item in &mut self.displayed_history {
+            secure_zero_string(item);
         }
-        self.displayed_text.clear();
         self.displayed_history.clear();
-        self.macro_prefix.clear();
-        self.english_macro_buf.clear();
+        secure_zero_string(&mut self.macro_prefix);
+        secure_zero_string(&mut self.english_macro_buf);
     }
 
     pub fn current_displayed(&self) -> &str {

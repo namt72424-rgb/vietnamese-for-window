@@ -1,4 +1,5 @@
 use crate::engine::rules;
+use crate::engine::secure_mem::secure_zero_vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneMark {
@@ -159,14 +160,13 @@ impl SyllableBuffer {
     }
 
     pub fn clear(&mut self) {
-        self.chars.fill(ComposedChar::plain('\0'));
-        self.raw_keys.fill('\0');
+        let zero_char = ComposedChar::plain('\0');
+        secure_zero_vec(&mut self.chars, zero_char);
+        secure_zero_vec(&mut self.raw_keys, '\0');
         for snap in &mut self.history {
-            snap.chars.fill(ComposedChar::plain('\0'));
-            snap.raw_keys.fill('\0');
+            secure_zero_vec(&mut snap.chars, zero_char);
+            secure_zero_vec(&mut snap.raw_keys, '\0');
         }
-        self.chars.clear();
-        self.raw_keys.clear();
         self.history.clear();
         self.tone = ToneMark::Flat;
         self.escaped = false;
@@ -200,16 +200,20 @@ impl SyllableBuffer {
         }
         for i in 0..(len - 2) {
             let is_qu = i > 0 && self.chars[i - 1].base == 'q' && self.chars[i].base == 'u';
-            if !is_qu
-                && self.chars[i].base == 'u'
-                && self.chars[i].shape == VowelShape::Horn
-                && self.chars[i + 1].base == 'o'
-                && self.chars[i + 1].shape == VowelShape::None
-            {
+            if !is_qu && self.chars[i].base == 'u' && self.chars[i + 1].base == 'o' {
                 let next_base = self.chars[i + 2].base;
                 if matches!(next_base, 'c' | 'm' | 'n' | 'p' | 't' | 'i' | 'u') {
-                    self.chars[i + 1].shape = VowelShape::Horn;
-                    self.any_transformation = true;
+                    if self.chars[i].shape == VowelShape::Horn
+                        && self.chars[i + 1].shape == VowelShape::None
+                    {
+                        self.chars[i + 1].shape = VowelShape::Horn;
+                        self.any_transformation = true;
+                    } else if self.chars[i].shape == VowelShape::None
+                        && self.chars[i + 1].shape == VowelShape::Horn
+                    {
+                        self.chars[i].shape = VowelShape::Horn;
+                        self.any_transformation = true;
+                    }
                 }
             }
         }

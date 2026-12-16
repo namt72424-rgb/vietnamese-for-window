@@ -42,8 +42,15 @@ pub fn is_valid_coda_prefix(coda: &str) -> bool {
     matches!(coda, "" | "c" | "ch" | "m" | "n" | "ng" | "nh" | "p" | "t")
 }
 
+fn is_valid_coda_for_vowel(coda: &str, vowel_sig: &str) -> bool {
+    if is_valid_coda_prefix(coda) {
+        return true;
+    }
+    coda == "k" && matches!(vowel_sig, "ă" | "â" | "ê" | "ô" | "ơ" | "ư")
+}
+
 pub fn is_stop_coda(coda: &str) -> bool {
-    matches!(coda, "c" | "ch" | "p" | "t")
+    matches!(coda, "c" | "ch" | "k" | "p" | "t")
 }
 
 fn vowel_cluster_signature(buf: &SyllableBuffer, start: usize, end: usize) -> String {
@@ -299,18 +306,20 @@ pub fn should_force_raw_while_typing(buf: &SyllableBuffer) -> bool {
     if !is_valid_initial_prefix(&parts.initial) {
         return true;
     }
-    if !is_valid_coda_prefix(&parts.coda) {
-        return true;
-    }
 
     if parts.vowel_start < parts.vowel_end {
         let sig = vowel_cluster_signature(buf, parts.vowel_start, parts.vowel_end);
+        if !is_valid_coda_for_vowel(&parts.coda, &sig) {
+            return true;
+        }
         if violates_c_k_orthography(&parts.initial, &sig) {
             return true;
         }
         if !is_valid_vowel_cluster_while_typing(&sig, !parts.coda.is_empty()) {
             return true;
         }
+    } else if !is_valid_coda_prefix(&parts.coda) {
+        return true;
     }
 
     false
@@ -358,11 +367,11 @@ pub fn should_restore_english_on_boundary(buf: &SyllableBuffer) -> bool {
         }
         return true;
     }
-    if !is_valid_coda_prefix(&parts.coda) {
-        return true;
-    }
 
     let sig = vowel_cluster_signature(buf, parts.vowel_start, parts.vowel_end);
+    if !is_valid_coda_for_vowel(&parts.coda, &sig) {
+        return true;
+    }
     if violates_c_k_orthography(&parts.initial, &sig) {
         return true;
     }
@@ -393,6 +402,7 @@ fn is_known_english_telex_collision(word: &str) -> bool {
             | "dew"
             | "our"
             | "war"
+            | "rust"
             | "xml"
             | "sql"
             | "css"
